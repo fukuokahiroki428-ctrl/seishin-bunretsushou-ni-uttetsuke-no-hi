@@ -24,11 +24,19 @@ async def main():
     ct0 = args["ct0"]
     paths = args["paths"]  # list of API URL paths
 
+    # ★ 앱 내장 x_session 을 먼저 쓴다(r57) — 이건 데몬이 못 뜰 때의 폴백이다. twikit 의 서명기 초기화는 옛 판
+    #   (ondemand.s)만 알아 2026-11 의 새 x-web 판·로그아웃 화면에서 터진다. x_session 은 /i/jf/ 로 물러서고
+    #   x-web 서명 청크까지 찾는다(데몬과 같은 길). 그래야 데몬이 못 떠도 이 폴백이 x-web 에서 살아남는다.
+    using_shim = False
     try:
-        from twikit import Client
-    except ImportError:
-        print(json.dumps({"error": "twikit not installed"}))
-        sys.exit(1)
+        from x_session import Client
+        using_shim = True
+    except Exception:
+        try:
+            from twikit import Client
+        except ImportError:
+            print(json.dumps({"error": "x_session · twikit 모두 없습니다"}))
+            sys.exit(1)
 
     client = Client(language="en-US")
     client.set_cookies({
@@ -44,7 +52,10 @@ async def main():
             'Referer': 'https://x.com',
             'User-Agent': client._user_agent
         }
-        await client.client_transaction.init(client.http, ct_headers)
+        ok = await client.client_transaction.init(client.http, ct_headers)
+        # x_session 의 init 은 성공/실패를 bool 로 준다(twikit 은 None) — 실패면 까닭을 싣고 끝낸다
+        if using_shim and ok is False:
+            raise RuntimeError(getattr(client.client_transaction, "reason", "init 실패"))
     except Exception as e:
         print(json.dumps({"error": f"init failed: {str(e)}"}))
         sys.exit(1)

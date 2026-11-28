@@ -19,3 +19,8 @@ mac/chernobyl/akashi/tests/fixtures/xweb/jf.html:비밀 같은 긴 글
 mac/chernobyl/akashi/tests/fixtures/xweb/legacy_home_min.html:비밀 같은 긴 글
 mac/chernobyl/akashi/tests/fixtures/xweb/xweb_home_min.html:비밀 같은 긴 글
 mac/chernobyl/akashi/tests/fixtures/xweb/ondemand.s.6f9eb54770ab2d0ba.js:비밀 같은 긴 글
+# r57 x-web 서명 폴백 고정 파일 — X 의 공개(로그아웃) x-web 화면·서명 청크. 검증 meta·JS 해시·애니메이션 경로 좌표
+#   같은 공개 상수뿐이고 사용자 토큰·계정은 없다('공인 IP' 는 loading-x-anim svg 의 좌표 숫자 · 2026-11-29 확인).
+mac/chernobyl/akashi/tests/fixtures/xweb/xweb_home_loggedout.html:비밀 같은 긴 글
+mac/chernobyl/akashi/tests/fixtures/xweb/xweb_home_loggedout.html:공인 IP
+mac/chernobyl/akashi/tests/fixtures/xweb/xweb_sign_chunk.js:비밀 같은 긴 글

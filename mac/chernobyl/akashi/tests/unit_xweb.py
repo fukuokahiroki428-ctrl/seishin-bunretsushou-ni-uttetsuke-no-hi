@@ -331,6 +331,76 @@ async def run(check):
     check("H8 첫 요청이 /i/jf/ (쿠키 /home 보다 먼저)", "i/jf" in first_url, first_url[:50])
     await fake.aclose()
 
+    # ── I: x-web 서명 골든 — 실제 x-web 로그아웃 home + 서명 청크(Bo_7AybE.js)로 애니메이션 키 재현(r57 P12) ──
+    #   '곧 깨질 진리' 대비: /i/jf/ 마저 x-web 이 되면 ondemand.s 가 없다. 서명 계산은 그대로 쓰되(지표가 든 청크를
+    #   정적 import 로 찾는다) 서명 틀(loading-x-anim svg)은 x-web 화면에도 있다. 이 고정 파일은 2026-11-29 공개(로그아웃)
+    #   fetch 다. 애니메이션 키는 검증 meta 에 달려 빌드마다 다르다 — 이 빌드의 값으로 못 박아 포팅의 회귀를 막는다.
+    import bs4
+    from x_client_transaction import ClientTransaction
+    home_x = bs4.BeautifulSoup(rd("xweb_home_loggedout.html"), "html.parser")
+    sign_x = rd("xweb_sign_chunk.js")
+    ctx = x_session._fixed_ct_class()(home_page_response=home_x, ondemand_file_response=sign_x)
+    check("I1 x-web 서명 지표 [40,18,0] — 서명 청크(Bo_7AybE.js) 파싱",
+          ctx.key_bytes_indices == [40, 18, 0], str(ctx.key_bytes_indices))
+    check("I2 애니메이션 키 골든 재현(caefa1100100) — 이 고정 파일 빌드의 값",
+          ctx.animation_key == "caefa1100100", ctx.animation_key)
+    home_x2 = bs4.BeautifulSoup(rd("xweb_home_loggedout.html"), "html.parser")
+    try:
+        stock_key = ClientTransaction(home_page_response=home_x2, ondemand_file_response=sign_x).animation_key
+    except Exception as e:   # noqa: BLE001  — stock 은 미끼에 걸려 터지기도 한다(빌드에 따라)
+        stock_key = "ERR:" + type(e).__name__
+    check("I3 stock 프레임 선택은 x-web 에서 '조용히 틀린'(또는 터지는) 키 — 필터가 필요한 이유",
+          stock_key != "caefa1100100", "stock=" + stock_key)
+
+    # ── J: find_xweb_signing_script — 입구의 정적 import 를 따라가 .default() 서명 청크를 찾는다(지표 ≥2) ──
+    sign_body = rd("xweb_sign_chunk.js")
+    ENTRY = "https://abs.twimg.com/x-web/x-web/entry-client-TEST.js"
+    SIGNU = "https://abs.twimg.com/x-web/x-web/assets/signTEST.js"
+    BIGU = "https://abs.twimg.com/x-web/x-web/assets/bigTEST.js"
+    served = {ENTRY: 'import("./assets/bigTEST.js");import("./assets/signTEST.js").then(e=>e.default());',
+              BIGU: 'import("./assets/signTEST.js").then(e=>e.default());',   # 미끼: .default() 지만 지표 없음
+              SIGNU: sign_body}
+    jrec = []
+
+    def jhandler(request):
+        u = str(request.url)
+        jrec.append((u, request.headers.get("cookie")))
+        return httpx.Response(200, text=served[u]) if u in served else httpx.Response(404, text="")
+    jc = httpx.AsyncClient(transport=httpx.MockTransport(jhandler))
+    jc.cookies.set("auth_token", "SECRET", domain=".x.com")
+    home_html = '<html><head><script src="%s"></script></head></html>' % ENTRY
+    url, body = await x_session.find_xweb_signing_script(jc, home_html, {"User-Agent": "UA-test"})
+    check("J1 서명 청크를 찾는다(signTEST.js · 지표 ≥2 · 미끼 bigTEST 는 거른다)",
+          url == SIGNU and x_session._is_signing_text(body), url.rsplit("/", 1)[-1])
+    check("J2 청크 요청에 Cookie 없음(공개 정적만 받는다)",
+          jrec and all(ck is None for _, ck in jrec), f"{len(jrec)} reqs")
+    await jc.aclose()
+
+    # ── K: /i/jf/ 마저 x-web → _bootstrap_from_jf 가 서명 청크를 찾아 ready=True(통합) ──
+    jf_xweb = rd("xweb_home_loggedout.html").replace("</head>", '<script src="%s"></script></head>' % ENTRY)
+    krec = []
+
+    def khandler(request):
+        u = str(request.url)
+        krec.append((u, request.headers.get("cookie")))
+        if "x.com/home" in u:
+            return httpx.Response(200, text=rd("xweb_home_min.html"))   # 쿠키 home 도 x-web
+        if "x.com/i/jf" in u:
+            return httpx.Response(200, text=jf_xweb)                    # /i/jf/ 도 x-web
+        if u in served:
+            return httpx.Response(200, text=served[u])
+        return httpx.Response(404, text="")
+    kc = x_session.Client(user_agent="UA-test")
+    kc.http = httpx.AsyncClient(transport=httpx.MockTransport(khandler), follow_redirects=True)
+    kc.set_cookies({"auth_token": "SECRET", "ct0": "SECRET"})
+    kok = await kc.client_transaction.init(kc.http, JF_HEADERS)
+    kt = kc.client_transaction
+    check("K1 /i/jf/ 도 x-web → 서명 청크를 찾아 ready=True", kok is True and kt.ready, kt.reason)
+    check("K2 /i/jf·abs.twimg 요청에 Cookie 없음(세션 쿠키 안 샘)",
+          all(ck is None for (u, ck) in krec if "i/jf" in u or "twimg.com" in u),
+          f"{sum(1 for u,ck in krec if ('i/jf' in u or 'twimg.com' in u) and ck)} cookied")
+    await kc.http.aclose()
+
 
 def main():
     check = Checks()

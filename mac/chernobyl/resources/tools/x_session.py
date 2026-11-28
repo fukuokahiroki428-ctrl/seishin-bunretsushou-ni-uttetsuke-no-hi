@@ -34,10 +34,12 @@ x_session.py — twikit 없이 X(트위터)에 붙는 얇은 세션 계층.
   데몬은 이것을 먼저 쓰고, 안 되면 twikit 으로 물러선다.
 """
 
+import asyncio
 import json
 import os
+import re
 import sys
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -238,6 +240,90 @@ def _fixed_ct_class():
     return _CT
 
 
+# ── x-web 판에서 서명 코드(지표가 든 JS) 찾기 — '곧 깨질 진리' 대비(r57 P12) ───────────────────────
+#   오늘은 x.com/i/jf/ 가 옛(responsive-web) 화면을 줘서 ondemand.s 로 서명 지표를 얻는다. 하지만 X 는
+#   로그인 계정도 한 명씩 새 x-web(Vite) 판으로 옮기는 중이고(2026-11~), /i/jf/ 마저 x-web 이 되면 그 화면엔
+#   `,<번호>:"ondemand.s"` 표가 없다 — 청크 이름도 해시뿐이다(assets/Bo_7AybE.js). 서명 코드는 입구 스크립트가
+#   정적으로 부르는 청크 안에서 `import("./<청크>.js").then(e=>e.default())` 로 늦게 불린다 — 수백 동적 import 중
+#   `.default()` 가 붙는 것은 그것 하나다. 그 청크의 모양은 옛 ondemand.s 와 같다(`(x[19],16)` 꼴 지표 넷 이상).
+#   그래서 찾기만 하면 계산은 xclienttransaction 이 그대로 한다. 찾는 길은 twscrape PR#380(2026-11-23, MIT)과 같다:
+#   이름 있는 sign.o·ondemand.s 를 먼저, 없으면 정적 import 를 두 단계까지(추가 청크 32개 이하) 따라가며 .default()
+#   로 불리는 청크 중 지표가 둘 이상 든 것을 고른다. 받는 것은 X 의 공개 정적 파일(abs.twimg.com)뿐이다.
+#   (포크 세션이 2026-11-29 실측으로 twscrape 의 애니메이션 키 계산과 바이트까지 같음을 확인했다.)
+_XWEB_SCRIPT_RE = re.compile(r"https://[\w.-]+/x-web/[\w./-]+\.js")
+_SIGN_NAMED_RE = re.compile(r"(?:\.{0,2}/)?[\w./-]*?\b(?:ondemand\.s|sign\.o)[\w.-]*\.js")
+_STATIC_IMPORT_RE = re.compile(r"""\b(?:from|import)\s*(["'`])([\w./-]+\.js)\1""")
+_DEFAULT_IMPORT_RE = re.compile(
+    r"""\bimport\(\s*(["'`])([\w./-]+\.js)\1\s*\)\.then\(\s*\(?(\w+)\)?\s*=>\s*\3\.default\(\)""")
+_SIGN_INDICES_RE = re.compile(r"(\(\w{1}\[(\d{1,2})\],\s*16\))+")
+_SIGN_MAX_DEPTH = 2      # 페이지 스크립트에서 따라가는 정적 import 단계
+_SIGN_MAX_EXTRA = 32     # 페이지 스크립트 밖에서 더 받는 청크 수
+
+
+def _is_signing_text(text):
+    return bool(text) and len(_SIGN_INDICES_RE.findall(text)) >= 2
+
+
+async def find_xweb_signing_script(http, page_html, headers=None):
+    """x-web 판 페이지에서 서명 청크를 찾아 (주소, 본문) 을 돌려준다. 못 찾으면 RuntimeError.
+    ★ 받는 것은 X 의 공개 정적 JS(abs.twimg.com)뿐 — 쿠키·자격증명을 넘기지 않는다(UA·언어·sec-ch-ua 만)."""
+    js_headers = {k: v for k, v in (headers or {}).items()
+                  if k.lower() in ("user-agent", "accept-language", "referer")
+                  or k.lower().startswith("sec-ch-ua")}
+    sem = asyncio.Semaphore(8)
+    stats = {"loaded": 0, "failed": 0}
+
+    async def fetch(url):
+        async with sem:
+            try:
+                r = await http.get(url, headers=js_headers)
+                if r.status_code != 200:
+                    stats["failed"] += 1
+                    return None
+                stats["loaded"] += 1
+                return r.text
+            except Exception:
+                stats["failed"] += 1
+                return None
+
+    async def fetch_all(urls):
+        bodies = await asyncio.gather(*(fetch(u) for u in urls))
+        return {u: b for u, b in zip(urls, bodies) if b is not None}
+
+    def links(texts, pattern):
+        return list(dict.fromkeys(urljoin(u, m.group(2))
+                                  for u, s in texts.items() for m in pattern.finditer(s)))
+
+    level = list(dict.fromkeys(_XWEB_SCRIPT_RE.findall(page_html or "")))
+    if not level:
+        raise RuntimeError("페이지에 x-web 스크립트가 없습니다")
+    seen = set(level)
+    limit = len(seen) + _SIGN_MAX_EXTRA
+    for _ in range(_SIGN_MAX_DEPTH + 1):
+        texts = await fetch_all(level)
+        # ① 이름으로 걸린 서명 파일(sign.o-*.js · ondemand.s.*.js)
+        for u, s in texts.items():
+            m = _SIGN_NAMED_RE.search(s)
+            if m:
+                cand = urljoin(u, m.group(0))
+                body = await fetch(cand)
+                if _is_signing_text(body):
+                    return cand, body
+        # ② import(...).then(e=>e.default()) 로 불리는 청크
+        cands = links(texts, _DEFAULT_IMPORT_RE)[:_SIGN_MAX_EXTRA]
+        bodies = await fetch_all(cands)
+        for u in cands:
+            if _is_signing_text(bodies.get(u)):
+                return u, bodies[u]
+        # ③ 한 단계 아래로
+        level = [x for x in links(texts, _STATIC_IMPORT_RE) if x not in seen][:max(0, limit - len(seen))]
+        if not level:
+            break
+        seen.update(level)
+    raise RuntimeError("x-web 서명 코드를 찾지 못했습니다 (받은 청크 %d · 실패 %d)"
+                       % (stats["loaded"], stats["failed"]))
+
+
 class _Transaction:
     """
     X-Client-Transaction-Id 서명기.
@@ -272,12 +358,23 @@ class _Transaction:
         jf = httpx.AsyncClient(transport=transport, follow_redirects=True) if transport is not None \
             else httpx.AsyncClient(follow_redirects=True)
         resp = await jf.get("https://x.com/i/jf/", headers=jf_headers)
+        html = resp.text
         soup = bs4.BeautifulSoup(resp.content, "html.parser")
-        od_url = get_ondemand_file_url(response=soup)
-        od = await jf.get(od_url, headers=jf_headers)
-        if od.status_code != 200:
-            raise RuntimeError(f"/i/jf/ 의 ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
-        return soup, od.text, od_url.rsplit("/", 1)[-1]
+        # ★ 오늘의 길: /i/jf/ 가 아직 옛(responsive-web) 화면이면 ondemand.s 를 그대로 쓴다.
+        if not _is_xweb(html):
+            try:
+                od_url = get_ondemand_file_url(response=soup)
+            except Exception:
+                od_url = None
+            if od_url:
+                od = await jf.get(od_url, headers=jf_headers)
+                if od.status_code == 200:
+                    return soup, od.text, od_url.rsplit("/", 1)[-1]
+                raise RuntimeError(f"/i/jf/ 의 ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
+        # ★ 곧 깨질 진리: /i/jf/ 마저 x-web 이 된 날 — 입구 스크립트의 정적 import 를 따라가 서명 청크를 찾는다(r57 P12).
+        #   서명 틀(loading-x-anim svg)은 이 x-web 화면에 그대로 있어 _fixed_ct_class 가 쓴다.
+        chunk_url, chunk_text = await find_xweb_signing_script(jf, html, jf_headers)
+        return soup, chunk_text, chunk_url.rsplit("/", 1)[-1]
 
     async def init(self, http: httpx.AsyncClient, headers: dict) -> bool:
         try:
