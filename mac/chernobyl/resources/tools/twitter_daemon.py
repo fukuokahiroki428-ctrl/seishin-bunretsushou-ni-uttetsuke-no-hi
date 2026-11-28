@@ -120,10 +120,13 @@ def _cached_hash_reply(args, recent_404=0):
     return {"status": "ok", "cached": True, "updated": []}
 
 
-# ── GraphQL 을 GET 으로 보낼지 POST 로 보낼지 — 작업(operation)마다 기억한다(r56) ──
-# ★ X 는 2026-11-21 부터 SearchTimeline 을 GET 으로 물으면 빈 본문 404 만 준다(어느 계정이든 · X 의 웹 앱 자신도 POST 로 보낸다 —
-#   RSSHub #23359, twikit fork PR #6, gallery-dl #9275). 같은 404 가 예전엔 '해시가 바뀌었다' 의 뜻이라, 앱은 해시를 다시 긁고 데몬을
-#   세 번 다시 띄운 뒤 검색을 포기했다. Followers 도 곧 POST 만 받는다는 보고가 있다. 그래서 작업마다:
+# ── GraphQL 을 GET 으로 보낼지 POST 로 보낼지 — 작업(operation)마다 기억한다(r56, 주석 바로잡음 r57) ──
+# ★ 바로잡음(r57): 지금 X 웹 번들은 SearchTimeline 을 GET 으로 보낸다(앞 주석의 'POST 로 보낸다' 는 틀렸다). 다만 GET 이
+#   빈 본문 404 를 주고 POST 가 200 을 주는 계정이 보고된다(계정마다 다름 — twscrape #367, twikit fork PR #6). 그래서
+#   SearchTimeline 의 기본은 POST 로 두되(호환을 위한 기본값일 뿐), 빈 404 → 다른 방법 되묻기·기억을 그대로 쓴다.
+# ★ 또 하나: SearchTimeline 의 빈 본문 404 는 '방법(GET/POST)' 문제가 아니라 '이 계정이 검색에서 제한됨(정지·로그아웃 등)'
+#   일 수 있다 — 그때는 방법을 바꿔도, 해시를 다시 긁어도 풀리지 않는다. 같은 404 가 예전엔 '해시가 바뀌었다' 의 뜻이라,
+#   앱은 해시를 다시 긁고 데몬을 세 번 다시 띄운 뒤 검색을 포기했다. Followers 도 곧 POST 만 받는다는 보고가 있다. 그래서 작업마다:
 #     · 처음엔 기본(SearchTimeline 은 POST, 나머지는 GET) 또는 기억해 둔 방법으로 보내고,
 #     · 빈 본문 404 면 다른 방법으로 한 번 더 — 그게 200 이면 그 방법을 기억한다(<자료 폴더>/graphql_methods.json).
 #     · 두 방법 다 404 면 예전처럼 해시 수리로 넘어간다.
@@ -370,49 +373,126 @@ def _account_status_reply(response, data):
     return out
 
 
+# ── queryId 긁기 정규식(r57 P4) ──────────────────────────────────────────
+# ★ 따옴표는 " ' ` 를 모두 허용한다(_Q) — x-web 번들은 backtick 을 쓰기도 한다.
+# ★ 반드시 queryId·operationName 키를 함께 요구한다 — Relay 서술자(id:…,name:…,hash:…)는 절대 담지 않는다(P4 v).
+_Q = r'["\'`]'
+
+
+def _queryid_patterns(name):
+    """작업 이름 하나에 대한 queryId 정규식들 — X 가 번들 모양을 바꿔도 하나는 걸리게 여러 꼴."""
+    return [
+        rf'queryId:{_Q}([A-Za-z0-9_-]+){_Q},operationName:{_Q}{name}{_Q}',           # 표준 minified
+        rf'{_Q}queryId{_Q}:{_Q}([A-Za-z0-9_-]+){_Q},{_Q}operationName{_Q}:{_Q}{name}{_Q}',  # JSON 꼴
+        rf'operationName:{_Q}{name}{_Q}[^}}]{{0,50}}queryId:{_Q}([A-Za-z0-9_-]+){_Q}',       # 순서 반대
+        rf'\{{queryId:{_Q}([A-Za-z0-9_-]+){_Q},operationName:{_Q}{name}{_Q}',                # 중괄호로 시작
+        rf'queryId\s*:\s*{_Q}([A-Za-z0-9_-]+){_Q}\s*,\s*operationName\s*:\s*{_Q}{name}{_Q}', # 띄어쓰기
+        rf'exports\s*=\s*\{{\s*queryId\s*:\s*{_Q}([A-Za-z0-9_-]+){_Q}[^}}]*operationName\s*:\s*{_Q}{name}{_Q}',  # webpack e.exports
+    ]
+
+
+def _scan_js_for_hashes(js_text, hashes):
+    """js 본문에서 아직 없는 op 의 queryId 를 긁어 hashes 에 채운다(제자리 수정). 채운 이름 목록을 돌려준다."""
+    added = []
+    for name in ENDPOINT_NAMES:
+        if name in hashes:
+            continue
+        for pat in _queryid_patterns(name):
+            m = re.search(pat, js_text)
+            if m:
+                hashes[name] = m.group(1)
+                added.append(name)
+                break
+    return added
+
+
+# ★ 지연(lazy) chunk 가운데 빠진 op(Bookmarks·Favoriters·Retweeters 등)를 담을 만한 이름만 받는다.
+#   어느 chunk 가 그걸 담는지는 확실치 않으므로(bundle.Bookmarks 엔 없다 — shared~ 합본으로 보인다) 상한을 둬
+#   틀린 짐작이어도 공개 요청 몇 번만 낭비하게 한다.
+_LAZY_KEEP = re.compile(r'Bookmark|UserLists|ListHandler|Communit|HomeTimeline|Conversation|Favoriter|Retweeter')
+
+
+def _lazy_chunk_urls(html, limit=8):
+    """HTML 의 chunk 지도에서 '지연 로드' 번들 URL 을 푼다(r57 P4 iii). [(id, name, url), …], keep 정규식·최대 limit 개.
+    이름: [,{]<id>:"(bundle|shared~|loader)…"  (이름에 '~' 를 허용 — shared~bundle.A~bundle.B 같은 합본 chunk)
+    해시: [,{]<id>:"[0-9a-f]{8,}"
+    → https://abs.twimg.com/responsive-web/client-web/<name>.<hash>a.js"""
+    names = {}
+    for cid, cname in re.findall(r'[,{](\d+):"((?:bundle|shared~|loader)[^"]*)"', html):
+        names.setdefault(cid, cname)
+    hashes = {}
+    for cid, h in re.findall(r'[,{](\d+):"([0-9a-f]{8,})"', html):
+        hashes.setdefault(cid, h)
+    out = []
+    for cid, cname in names.items():
+        if not _LAZY_KEEP.search(cname):
+            continue
+        h = hashes.get(cid)
+        if not h:
+            continue
+        out.append((cid, cname, f"https://abs.twimg.com/responsive-web/client-web/{cname}.{h}a.js"))
+    return out[:limit]
+
+
+def _cookieless_client(http_client):
+    """쿠키 없는 임시 httpx 클라이언트 — 전송기(연결 풀)는 본 클라이언트와 나눠 쓰되 close 하지 않는다(r57 P4).
+    ★ 로그인 쿠키가 x.com/i/jf · abs.twimg.com 로 새면 안 된다. 본 client.http 에는 .x.com 쿠키가 담겨 httpx 가 저절로
+      붙이므로, 빈 쿠키통의 새 클라이언트라야 Cookie 헤더가 안 나간다."""
+    import httpx
+    t = getattr(http_client, "_transport", None)
+    return httpx.AsyncClient(transport=t, follow_redirects=True) if t is not None \
+        else httpx.AsyncClient(follow_redirects=True)
+
+
 async def fetch_current_hashes(http_client, user_agent, auth_token=None, ct0=None):
     """Fetch current GraphQL hashes from X.com's JS bundles.
-    Uses auth cookies for reliable access (avoids login redirects).
-    Multiple fallback URL patterns for long-term stability.
+    ★ r57 P4: 쿠키 없는 https://x.com/i/jf/ 를 첫 출처로 둔다(쿠키 붙인 /home·x.com·twitter.com 앞에). /i/jf/ 는 로그아웃
+      화면이지만 responsive-web main.js·ondemand.s 를 로그인 home 과 바이트 동일하게 싣는다. x-web 화면이면 긁지 않는다.
     """
-    import httpx
-
-    headers = {
+    plain_headers = {
         "User-Agent": user_agent,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    # Use auth cookies to avoid login redirect
+    cookie_headers = dict(plain_headers)
+    # Use auth cookies to avoid login redirect (쿠키 붙인 폴백에서만)
     if auth_token and ct0:
-        headers["Cookie"] = f"auth_token={auth_token}; ct0={ct0}"
+        cookie_headers["Cookie"] = f"auth_token={auth_token}; ct0={ct0}"
 
-    # Step 1: Fetch X.com homepage to find JS bundle URLs
+    cookieless = _cookieless_client(http_client)
+
+    # Step 1: HTML — 쿠키 없는 /i/jf/ 를 먼저, 그 다음 쿠키 붙인 /home·x.com·twitter.com
     html = ""
-    for url in ["https://x.com/home", "https://x.com", "https://twitter.com"]:
-        try:
-            resp = await http_client.get(url, headers=headers, follow_redirects=True)
-            if resp.status_code == 200 and len(resp.text) > 1000:
-                html = resp.text
-                break
-        except Exception:
-            continue
+    try:
+        r = await cookieless.get("https://x.com/i/jf/", headers=plain_headers)
+        if r.status_code == 200 and len(r.text) > 1000:
+            html = r.text
+    except Exception:
+        pass
+    if not html:
+        for url in ["https://x.com/home", "https://x.com", "https://twitter.com"]:
+            try:
+                resp = await http_client.get(url, headers=cookie_headers, follow_redirects=True)
+                if resp.status_code == 200 and len(resp.text) > 1000:
+                    html = resp.text
+                    break
+            except Exception:
+                continue
 
     if not html:
         return None, "Failed to fetch x.com (all URLs failed)"
 
+    # ★ P4(ii): HTML 이 x-web(abs.twimg.com/x-web/…entry-client)이면 여기선 긁을 수 없다 — 캐시를 그대로 두고
+    #   수리 횟수로 세지 않는다(부르는 쪽이 'xweb_client' 를 보고 수리 실패와 구별한다).
+    if "/x-web/" in html and "entry-client" in html:
+        print(json.dumps({"info": "X 웹 앱으로 바뀜 — 캐시 유지"}), flush=True)
+        return None, "xweb_client"
+
     # Find JS bundle URLs — multiple patterns for long-term stability
     js_urls = []
-
-    # Pattern 1: abs.twimg.com/responsive-web/client-web (classic)
     js_urls += re.findall(r'https://abs\.twimg\.com/responsive-web/client-web[^"\'>\s]+\.js', html)
-
-    # Pattern 2: href/src attributes containing client-web JS
     js_urls += re.findall(r'(?:href|src)="([^"]*client-web[^"]*\.js)"', html)
-
-    # Pattern 3: Any twimg.com JS bundle
     js_urls += re.findall(r'https://[a-z]+\.twimg\.com/[^"\'>\s]+\.js', html)
-
-    # Pattern 4: Relative paths
     rel_paths = re.findall(r'(?:href|src)="(/[^"]*\.js)"', html)
     for rp in rel_paths:
         if 'client' in rp or 'main' in rp or 'bundle' in rp:
@@ -430,42 +510,28 @@ async def fetch_current_hashes(http_client, user_agent, auth_token=None, ct0=Non
     if not js_urls:
         return None, f"No JS bundle URLs found (HTML length: {len(html)})"
 
-    # Step 2: Search JS bundles for GraphQL queryIds
+    # Step 2: Search JS bundles for GraphQL queryIds — 모두 쿠키 없이 받는다(abs.twimg.com·상대경로로 쿠키가 새지 않게)
     hashes = {}
     for js_url in js_urls[:20]:  # Check first 20 bundles
         if len(hashes) >= len(ENDPOINT_NAMES):
             break
         try:
-            js_resp = await http_client.get(js_url, headers={"User-Agent": user_agent})
-            js_text = js_resp.text
-
-            for name in ENDPOINT_NAMES:
-                if name in hashes:
-                    continue
-                # Multiple patterns — X.com changes these periodically
-                patterns = [
-                    # Standard minified
-                    rf'queryId:"([A-Za-z0-9_-]+)",operationName:"{name}"',
-                    # JSON-style
-                    rf'"queryId":"([A-Za-z0-9_-]+)","operationName":"{name}"',
-                    # Reversed order
-                    rf'operationName:"{name}"[^}}]{{0,50}}queryId:"([A-Za-z0-9_-]+)"',
-                    # With braces
-                    rf'\{{queryId:"([A-Za-z0-9_-]+)",operationName:"{name}"',
-                    # Single quotes (unlikely but future-proof)
-                    rf"queryId:'([A-Za-z0-9_-]+)',operationName:'{name}'",
-                    # Spaced out
-                    rf'queryId\s*:\s*"([A-Za-z0-9_-]+)"\s*,\s*operationName\s*:\s*"{name}"',
-                    # e.exports pattern (webpack)
-                    rf'exports\s*=\s*\{{\s*queryId\s*:\s*"([A-Za-z0-9_-]+)"[^}}]*operationName\s*:\s*"{name}"',
-                ]
-                for pat in patterns:
-                    m = re.search(pat, js_text)
-                    if m:
-                        hashes[name] = m.group(1)
-                        break
+            js_resp = await cookieless.get(js_url, headers={"User-Agent": user_agent})
+            _scan_js_for_hashes(js_resp.text, hashes)
         except Exception:
             continue
+
+    # ★ P4(iii): main.js 뒤에도 빠진 op 는 HTML 의 chunk 지도에서 지연 chunk 를 풀어 쿠키 없이 받는다(최대 8개).
+    #   어느 chunk 가 Bookmarks·Favoriters·Retweeters 를 담는지는 확실치 않다 — 못 찾으면 공개 요청 몇 번만 쓰고 만다.
+    if any(n not in hashes for n in ENDPOINT_NAMES):
+        for cid, cname, curl in _lazy_chunk_urls(html, limit=8):
+            if all(n in hashes for n in ENDPOINT_NAMES):
+                break
+            try:
+                cr = await cookieless.get(curl, headers={"User-Agent": user_agent})
+                _scan_js_for_hashes(cr.text, hashes)
+            except Exception:
+                continue
 
     if not hashes:
         return None, f"No GraphQL hashes found in {len(js_urls)} JS bundles"
@@ -494,11 +560,15 @@ def apply_hashes_to_endpoint(Endpoint, hashes):
         "ListLatestTweetsTimeline": "LIST_LATEST_TWEETS_TIMELINE",
         "CommunityTweetsTimeline": "COMMUNITY_TWEETS_TIMELINE",
     }
+    # ★ 호스트는 Endpoint.BASE 를 따른다(r57 P6) — 나중에 X 가 api.x.com 등으로 옮기면 한 상수(또는 고침 꾸러미의 데이터)만
+    #   바꾸면 된다. 기본값은 그대로라 지금 동작은 변하지 않는다. x-web 서명기는 경로(pathname)를 해시하므로 호스트가 바뀌어도
+    #   /graphql/<id>/<name> 경로 모양은 유지된다.
+    base = getattr(Endpoint, "BASE", "https://x.com/i/api/graphql")
     updated = []
     for name, query_id in hashes.items():
         attr = mapping.get(name)
         if attr and hasattr(Endpoint, attr):
-            new_url = f"https://x.com/i/api/graphql/{query_id}/{name}"
+            new_url = f"{base}/{query_id}/{name}"
             old_url = getattr(Endpoint, attr)
             if old_url != new_url:
                 setattr(Endpoint, attr, new_url)
@@ -518,6 +588,18 @@ async def auto_repair_hashes(client, Endpoint, auth_token=None, ct0=None):
     if hashes:
         _save_cached_hashes(hashes)
     return updated, None
+
+
+def _tid_not_ready(client):
+    """서명기(x-client-transaction-id)가 준비 안 됐나 — 메인 루프의 404 분기가 '해시 수리' 대신 '서명 재초기화' 를
+    고르는 기준(r57 P3). client_transaction 이 없거나 ready 를 모르면 '준비됨'(True) 으로 보아 옛 동작을 지킨다."""
+    return not getattr(getattr(client, "client_transaction", None), "ready", True)
+
+
+def _session_logged_out(client):
+    """세션이 로그아웃 상태인가(x_session 이 /home 에서 본 것 — P1 의 session_state). 그러면 404 를 해시 수리·서명
+    재초기화 없이 session_logged_out 로 답한다(r57 P3) — 사용자가 Chrome 에서 다시 로그인해야 풀린다."""
+    return getattr(getattr(client, "client_transaction", None), "session_state", None) == "logged_out"
 
 
 # ── Auto cookie refresh from Chrome ───────────────────────────────────────
@@ -1041,6 +1123,9 @@ async def main():
     }
 
     # Method 1: Direct manual TID init with auth cookies (most reliable)
+    # ★ r57: 이 수동 경로는 USING_SHIM 이 False 일 때(x_session 이 없어 twikit 으로 물러섰을 때)만 탄다. 보통 USING_SHIM 은 True 라
+    #   여긴 죽은 길이고, x-web·/i/jf/ 물러서기·프레임 고르기 같은 서명 부트스트랩의 진짜 로직은 x_session._Transaction 에 있다(P1·P2).
+    #   twikit 폴백에서는 x_session 이 없으니 여기 쿠키 붙인 x.com 경로를 그대로 둔다(최소 변경 — x-web 대응은 shim 쪽에서만 한다).
     try:
         if USING_SHIM:
             raise RuntimeError("x_session 사용 중 — 수동 초기화 건너뜀")
@@ -1127,8 +1212,11 @@ async def main():
         apply_hashes_to_endpoint(Endpoint, cached2)
 
     # Signal ready with debug info
+    #   ★ session_state(r57 P1) 를 같이 싣는다 — x_session 이 쿠키 붙인 /home 에서 '로그아웃' 을 봤으면 'logged_out'.
+    #     C++/앱이 이걸 보고 해시·토큰 수리 대신 '다시 로그인' 으로 안내할 수 있다(지금은 정보로만 싣는다).
     print(json.dumps({"status": "ready", "tid": tid_ok,
                       "tid_reason": str(getattr(client.client_transaction, "reason", "")),
+                      "session_state": getattr(client.client_transaction, "session_state", None),
                       "_st_url": Endpoint.SEARCH_TIMELINE[-40:]}), flush=True)
 
     # 재초기화가 성공하면 위에서 건 '서명 없이 보내기' 를 걷는다(twikit 으로 물러섰을 때만 — 윈도우와 같다).
@@ -1205,6 +1293,29 @@ async def main():
 
             if action == "update_endpoints":
                 # Manual trigger to refresh hashes (called by C++ on 404)
+                # ★ r57 P3: 서명이 준비 안 됐으면 해시를 긁어 봐야 소용없다(404 가 해시 문제가 아니다). 로그아웃이면 더더욱.
+                #   로그아웃 → session_logged_out 로 답하고 긁기·재초기화 모두 건너뛴다. 준비 안 됨 → 긁지 말고 서명만
+                #   다시 세운다(해시 수리 5회를 서명 문제에 낭비하지 않게). 재초기화는 60초 throttle(_hn_reinit_at)을 404 분기와 나눠 쓴다.
+                if _session_logged_out(client):
+                    print(json.dumps({"info": "update_endpoints: 세션 로그아웃 — 긁기·재초기화 건너뜀(Chrome 에서 다시 로그인 필요)"}), flush=True)
+                    _reply({"status": "ok", "updated": [], "_cause": "session_logged_out"}, _rid)
+                    continue
+                if _tid_not_ready(client):
+                    _ct = client.client_transaction
+                    tid_reinit = "throttled"
+                    if time.time() - getattr(_ct, "_hn_reinit_at", 0) > 60:
+                        tid_reinit = "failed"
+                        try:
+                            _ct._hn_reinit_at = time.time()
+                            if await _ct.init(client.http, ct_headers) is not False:
+                                _tid_reinit_ok()
+                                deduplicate_cookies(client)
+                                tid_reinit = "ok"
+                        except Exception as _re:
+                            tid_reinit = f"error: {_re}"
+                    print(json.dumps({"info": "update_endpoints: 서명 미준비 — 해시는 긁지 않고 서명만 다시 세움(%s)" % tid_reinit}), flush=True)
+                    _reply({"status": "ok", "updated": [], "tid_reinit": tid_reinit}, _rid)
+                    continue
                 # ★ 12시간 안에 긁은 캐시가 있으면 긁지 않는다 — 캐시는 기동 때 이미 Endpoint 에 얹혔다. 앱의 404 수리 길은 force 를 싣는다(r56)
                 # ★ 바로 앞이 404 였으면 캐시로 답하지 않고 긁는다(r56 검토 DPC-1) — 고침 꾸러미로 이 데몬을 받은 옛 앱(r51~r55)은
                 #   force 를 싣지 않는다. 옛 앱의 사용자 조회 · 좋아요 · 북마크는 404 면 update_endpoints 한 번 + 다시 묻기 한 번이 전부라,
@@ -1248,7 +1359,18 @@ async def main():
 
             # Auto-repair: if 404, try fetching new hashes and retry
             # Allow repair if: never repaired, or >60 seconds since last repair
-            if result.get("status") == 404 and result.get("_cause") == "no_tid":
+            # ★ r57 P3: 서명이 준비 안 됐으면(혹은 handle_command 가 이미 no_tid 로 표시했으면) 모든 404 를 no_tid 로 본다 —
+            #   SearchTimeline·Followers 만이 아니다. 어느 작업이든 서명 미준비 404 는 해시 문제가 아니므로 수리를 낭비하지 않는다.
+            if result.get("status") == 404 and (result.get("_cause") == "no_tid" or _tid_not_ready(client)):
+                # ★ C++ 가 보게 그 자리에서 _cause='no_tid'(+_tid_reason)를 세운다(handle_command 가 search·followers 에만 세웠다).
+                result["_cause"] = "no_tid"
+                result.setdefault("_tid_reason", str(getattr(client.client_transaction, "reason", "")))
+                # ★ 로그아웃이면 재초기화도 소용없다 — session_logged_out 로 바꿔 알리고 재초기화를 건너뛴다(Chrome 에서 다시 로그인 필요).
+                if _session_logged_out(client):
+                    result["_cause"] = "session_logged_out"
+                    print(json.dumps({"info": "404 — 세션 로그아웃: 서명 재초기화·해시 수리 모두 건너뜀(Chrome 에서 다시 로그인 필요)"}), flush=True)
+                    _reply(result, _rid)
+                    continue
                 # 서명기(x-client-transaction-id)가 준비되지 않아 난 404 — 해시 수리·캐시 삭제를 하지 않는다.
                 #   앱의 검색 루프는 ERROR 뒤 5초마다 같은 검색을 끝없이 다시 보낸다. 그래서 재초기화
                 #   (x.com/home + ondemand.s)는 60초에 한 번만 한다.
@@ -1285,7 +1407,13 @@ async def main():
                     updated, err = await auto_repair_hashes(
                         client, Endpoint, auth_token=auth_token, ct0=ct0
                     )
-                    if err:
+                    if err == "xweb_client":
+                        # ★ r57 P4(ii): X 가 x-web 앱으로 바뀐 것은 해시 수리 실패가 아니다(수리해도 소용없는 공개 GET 몇 번) —
+                        #   미리 깎아 둔 수리 예산(5회/세션·60초 간격)을 되돌려, 진짜 해시 회전이 왔을 때 쓸 몫을 x-web 탐지에 낭비하지 않는다.
+                        repair_count -= 1
+                        last_repair_time = 0
+                        # (fetch_current_hashes 가 이미 'X 웹 앱으로 바뀜 — 캐시 유지' 를 찍었다 — 여기선 예산만 되돌린다)
+                    elif err:
                         print(json.dumps({"info": f"Auto-repair failed: {err}"}), flush=True)
                     else:
                         names = updated or []

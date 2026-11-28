@@ -484,10 +484,16 @@ bool TwitterCollector::startDaemon()
         if (msg["status"].toString() == "ready") {
             m_daemonReady = true;
             bool tidOk = msg["tid"].toBool(false);
+            const QString sessionState = msg.value(QStringLiteral("session_state")).toString();
+            const bool loggedOut = sessionState == QLatin1String("logged_out");
             m_backend->log(QString("Daemon: ready (%1)").arg(tidOk ? "TID active": "cached hashes only"), "success", "twitter");
+            // ★ 세션이 로그아웃·정지 상태면 X 가 로그인 화면(x-web)을 줘서 서명 부품을 못 찾는다(r57). 이건 부품이 낡아서가
+            //   아니므로 부품 갱신·데몬 재시작으로 풀리지 않는다 — 다시 로그인하라고 알리고 헛된 수리를 건너뛴다.
+            if (loggedOut)
+                m_backend->log("이 계정은 로그인 상태가 아닙니다(정지되었거나 로그아웃됨) — Chrome 에서 이 X 계정으로 다시 로그인한 뒤 쿠키를 가져오십시오. 검색·서명이 필요한 기능은 그때까지 받을 수 없습니다.", "warning", "twitter");
             // ★ X 서명을 만들지 못했으면 서명 부품부터 최신으로 맞춰 보고 데몬을 다시 띄운다(12시간에 한 번 —
             //   다시 띄운 데몬이 또 실패해도 되풀이하지 않는다). X 가 계산법을 바꾸면 이것 없이는 수집이 401/404 로 멈춘다.
-            if (!tidOk && SelfRepair::xSigningRepairDue() && (!m_runFlag || m_runFlag->load())) {   // 중지된 판이면 하지 않는다
+            if (!tidOk && !loggedOut && SelfRepair::xSigningRepairDue() && (!m_runFlag || m_runFlag->load())) {   // 중지·로그아웃이면 하지 않는다
                 m_backend->log("X 서명을 만들지 못했습니다 — 서명 부품(xclienttransaction)을 최신으로 맞춰 봅니다...", "warning", "twitter");
                 QString why;
                 const bool healed = SelfRepair::repairXSigningIfDue(Common::bundledPythonPath(), &why);

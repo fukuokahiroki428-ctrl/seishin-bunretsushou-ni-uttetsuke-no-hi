@@ -100,17 +100,22 @@ class Endpoint:
       여기 값은 그 갱신이 실패했을 때의 바닥값이다.
     """
     BASE = "https://x.com/i/api/graphql"
-    USER_BY_SCREEN_NAME = BASE + "/NimuplG1OB7Fd2btCLdBOw/UserByScreenName"
-    USER_TWEETS = BASE + "/QWF3SzpHmykQHsQMixG0cg/UserTweets"
-    SEARCH_TIMELINE = BASE + "/vLHjqbDv7TPFMBkIIO1nOA/SearchTimeline"   # 2026-11-27 X 번들에서 긁은 값(r56)
-    USER_LIKES = BASE + "/IohM3gxQHfvWePH5E3KuNA/Likes"
+    # ★ 2026-11-27 X 번들에서 긁은 값으로 바닥값을 새로 맞췄다(r57). 2026-11-28 확인: 옛 바닥값 8개 중 7개가
+    #   지금 번들과 달랐다 — 긁기가 실패했을 때 쓰는 값이라 틀린 채로 두면 '서명은 되는데 404' 가 조용히 이어진다.
+    USER_BY_SCREEN_NAME = BASE + "/AMIBMjtxEEATh4z8V9GtRg/UserByScreenName"
+    USER_TWEETS = BASE + "/D6z-FJI2pKuwEeYYxVIGbg/UserTweets"
+    # ★ apply_hashes_to_endpoint 가 긁은 UserTweetsAndReplies · UserMedia 를 버리지 않게 바닥값 칸을 둔다(r57 P5).
+    USER_TWEETS_AND_REPLIES = BASE + "/FmuxExUC21Xn_C2NwtX5sQ/UserTweetsAndReplies"
+    USER_MEDIA = BASE + "/iTSlWbsmD00dAE7Sk9xvIw/UserMedia"
+    SEARCH_TIMELINE = BASE + "/vLHjqbDv7TPFMBkIIO1nOA/SearchTimeline"   # 2026-11-27 X 번들에서 긁은 값(r56) — 지금도 맞음
+    USER_LIKES = BASE + "/ZjyvI1V9gajq5eclHCObzA/Likes"
     BOOKMARKS = BASE + "/qToeLeMs43Q8cr7tRYXmaQ/Bookmarks"
-    FOLLOWERS = BASE + "/gC_lyAxZOptAMLCJX5UhWw/Followers"
-    FOLLOWING = BASE + "/2vUj-_Ek-UmBVDNtd8OnQA/Following"
-    TWEET_DETAIL = BASE + "/U0HTv-bAWTBYylwEMT7x5A/TweetDetail"
+    FOLLOWERS = BASE + "/Xe3y9_ndZ9-RtWz8zd_wpg/Followers"
+    FOLLOWING = BASE + "/eDqlbOS46zda8jDT8dEQ_Q/Following"
+    TWEET_DETAIL = BASE + "/dQDdKtt882nl-Km98FJGSQ/TweetDetail"
     RETWEETERS = BASE + "/X-XEqG5qHQSAwmvy00xfyQ/Retweeters"
     FAVORITERS = BASE + "/LLkw5EcVutJL6y-2gkz22A/Favoriters"
-    USER_HIGHLIGHTS_TWEETS = BASE + "/tHFm_XZc_NNi-CfUThwbNw/UserHighlightsTweets"
+    USER_HIGHLIGHTS_TWEETS = BASE + "/vukXwNm6argozncYmHqZDQ/UserHighlightsTweets"
     LIST_LATEST_TWEETS_TIMELINE = BASE + "/HjsWc-nwwHKYwHenbHm-tw/ListLatestTweetsTimeline"
     COMMUNITY_TWEETS_TIMELINE = BASE + "/mhwSsmub4JZgHcs0dtsjrw/CommunityTweetsTimeline"
 
@@ -183,6 +188,12 @@ USER_FEATURES = {
     "subscriptions_verification_info_is_identity_verified_enabled": True,
     "subscriptions_verification_info_verified_since_enabled": True,
     "verified_phone_label_enabled": False,
+    # ── 2026-11-27 번들의 UserByScreenName featureSwitches 에 있는데 여기 빠져 있던 4개(r57 P5).
+    #   없으면 X 가 400 으로 '어떤 플래그가 없다' 고 알려 준다. 값은 보수적으로 False(페이지 전환이 달리 요구하면 그때 바꾼다).
+    "profile_label_improvements_pcf_label_in_post_enabled": False,
+    "responsive_web_profile_redirect_enabled": False,
+    "rweb_tipjar_consumption_enabled": False,
+    "subscriptions_feature_can_gift_premium": False,
 }
 
 
@@ -194,6 +205,37 @@ def flatten_params(params: dict) -> dict:
             value = json.dumps(value, separators=(",", ":"))
         out[key] = value
     return out
+
+
+# ── X 웹 화면 판별(r57) ───────────────────────────────────────────────
+# ★ X 는 2026-11 에 로그아웃·정지 계정에게 새 'x-web' 껍데기를 준다. 그 HTML 은 ondemand.s 지도를 담지 않아
+#   서명 부트스트랩이 깨진다. 아래 두 판별로 (1) x-web 이면 쿠키 없는 /i/jf/ 로 물러서고(P1·P4), (2) 로그아웃이면 표시한다(P1·P3).
+def _is_xweb(html: str) -> bool:
+    """X 의 새 웹 앱(x-web) HTML 인가 — abs.twimg.com/x-web/…entry-client 스크립트를 싣는다."""
+    return bool(html) and "/x-web/" in html and "entry-client" in html
+
+
+def _is_logged_out(html: str) -> bool:
+    """쿠키 붙인 화면이 로그아웃 상태인가 — x-web 의 로그아웃 번들(entry-client-logged-out)을 싣는다."""
+    return bool(html) and "entry-client-logged-out" in html
+
+
+def _fixed_ct_class():
+    """get_frames 를 'loading-x-anim-0..3' 정확한 id 로만 고르는 ClientTransaction 하위 클래스(r57 P2).
+    ★ site-packages 는 고치지 않는다 — 여기서 감싼다.
+    ★ 왜: x-web HTML 에는 style#loading-x-anim-css · div#loading-x-anim-svgs 도 있어 stock 의
+      select('[id^=loading-x-anim]') 가 6개를 집는다. 그러면 frames[key_bytes[5]%4] 가 엉뚱한 프레임을 가리켜
+      서명이 '조용히' 틀린다(404 로만 보여 해시 만료와 구별이 안 된다). 정확한 4개가 없으면 멈춘다 — 틀린 서명을 만들지 않는다."""
+    from x_client_transaction import ClientTransaction
+
+    class _CT(ClientTransaction):
+        def get_frames(self, home_page_response):
+            frames = [home_page_response.find(id="loading-x-anim-%d" % i) for i in range(4)]
+            if all(f is not None for f in frames):
+                return frames
+            raise RuntimeError("loading-x-anim 0..3 프레임을 다 찾지 못함 — 틀린 서명 대신 멈춘다")
+
+    return _CT
 
 
 class _Transaction:
@@ -209,14 +251,41 @@ class _Transaction:
         self._inner = None
         self.ready = False
         self.reason = "아직 초기화하지 않았습니다"
+        # ★ 세션이 로그아웃인지(P1) — ready 줄과 메인 루프(P3)가 보고 '다시 로그인하세요' 로 가린다. 모르면 None.
+        self.session_state = None
+
+    async def _bootstrap_from_jf(self, http: httpx.AsyncClient, headers: dict):
+        """쿠키 없는 별도 클라이언트로 https://x.com/i/jf/ 를 받아 '한 빌드'의 서명 재료를 모두 가져온다(r57 P1).
+        ★ 세션 쿠키가 x.com/i/jf · abs.twimg.com 로 새면 안 된다 — 빈 쿠키통의 새 클라이언트라야 Cookie 헤더가 안 나간다.
+          (본 client.http 에는 .x.com 쿠키가 담겨 httpx 가 저절로 붙인다.)
+        ★ UA·Accept-Language 만 넘긴다. 전송기(연결 풀)는 본 클라이언트와 나눠 쓰되 close 하지 않는다
+          — close 하면 본 클라이언트의 전송기까지 닫힌다.
+        ★ meta·loading-x-anim·ondemand.s id/hash·지표를 모두 이 한 응답에서 뽑는다 — 빌드끼리 키와 지표를 섞지 않는다.
+        근거: /i/jf/ 로 받은 main.js 는 로그인 home 의 것과 바이트 동일(md5 7620cc60…). gallery-dl·Lqm1 PR#24·twitter-cli PR#106 가 같은 방식."""
+        import bs4
+        from x_client_transaction.utils import get_ondemand_file_url
+        jf_headers = {
+            "User-Agent": headers.get("User-Agent", DEFAULT_UA),
+            "Accept-Language": headers.get("Accept-Language", "en-US,en;q=0.9"),
+        }
+        transport = getattr(http, "_transport", None)
+        jf = httpx.AsyncClient(transport=transport, follow_redirects=True) if transport is not None \
+            else httpx.AsyncClient(follow_redirects=True)
+        resp = await jf.get("https://x.com/i/jf/", headers=jf_headers)
+        soup = bs4.BeautifulSoup(resp.content, "html.parser")
+        od_url = get_ondemand_file_url(response=soup)
+        od = await jf.get(od_url, headers=jf_headers)
+        if od.status_code != 200:
+            raise RuntimeError(f"/i/jf/ 의 ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
+        return soup, od.text, od_url.rsplit("/", 1)[-1]
 
     async def init(self, http: httpx.AsyncClient, headers: dict) -> bool:
         try:
-            from x_client_transaction import ClientTransaction
             from x_client_transaction.utils import get_ondemand_file_url
         except ImportError as e:
             self.reason = f"xclienttransaction 이 없습니다 ({e})"
             return False
+        self.session_state = None
         try:
             import bs4
             from x_client_transaction.utils import get_migration_url, get_migration_form
@@ -241,14 +310,45 @@ class _Transaction:
                                           follow_redirects=True)
                 soup = bs4.BeautifulSoup(resp.content, "html.parser")
 
-            od_url = get_ondemand_file_url(response=soup)
-            od = await http.get(od_url, headers=headers)
-            if od.status_code != 200:
-                raise RuntimeError(f"ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
-            self._inner = ClientTransaction(home_page_response=soup,
-                                            ondemand_file_response=od.text)
+            home_html = resp.text
+
+            # ★ P1: 쿠키 붙인 화면이 로그아웃이면 표시한다(긁기·재초기화를 낭비하지 않게 — P3 가 본다).
+            if _is_logged_out(home_html):
+                self.session_state = "logged_out"
+
+            # ★ P1: ondemand.s 지도를 못 찾거나(=get_ondemand_file_url 이 터짐) HTML 이 x-web 이면
+            #   쿠키 없는 /i/jf/ 로 물러선다. /i/jf/ 는 로그아웃 화면이지만 responsive-web main.js·ondemand.s 를 그대로 싣는다.
+            need_jf = _is_xweb(home_html)
+            od_url = None
+            if not need_jf:
+                try:
+                    od_url = get_ondemand_file_url(response=soup)
+                except Exception:
+                    need_jf = True   # 지도 없음(NoneType.group) — x-web 이거나 바뀐 껍데기
+
+            if need_jf or not od_url:
+                soup, od_text, od_name = await self._bootstrap_from_jf(http, headers)
+                src = "/i/jf/"
+            else:
+                od = await http.get(od_url, headers=headers)
+                if od.status_code != 200:
+                    raise RuntimeError(f"ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
+                od_text, od_name, src = od.text, od_url.rsplit("/", 1)[-1], "x.com/home"
+
+            # ★ P2: 하위 클래스로 서명기를 만든다(틀린 프레임을 조용히 고르지 않게).
+            inner = _fixed_ct_class()(home_page_response=soup, ondemand_file_response=od_text)
+
+            # ★ P2: 빌드 뒤 지표가 정확히 4개(row 1 + 3)인지 확인 — 아니면 ready=False(틀린 서명 대신 멈춘다).
+            n_idx = 1 + len(inner.key_bytes_indices)
+            if n_idx != 4:
+                self.ready = False
+                self.reason = f"unexpected ondemand layout ({n_idx} indices)"
+                return False
+
+            self._inner = inner
             self.ready = True
-            self.reason = f"준비됨 ({od_url.rsplit('/', 1)[-1]})"
+            _lo = " · 세션 로그아웃" if self.session_state == "logged_out" else ""
+            self.reason = f"준비됨 ({od_name}, via {src}){_lo}"
             return True
         except Exception as e:
             self.reason = f"초기화 실패: {type(e).__name__}: {e}"
