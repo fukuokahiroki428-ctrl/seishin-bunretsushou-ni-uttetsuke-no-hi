@@ -37,9 +37,14 @@ if [ -n "$HANISHIKI_PYTHON" ] && [ -x "$HANISHIKI_PYTHON" ]; then
 fi
 
 SUP="$HOME/Library/Application Support"
+# ★ 인텔 맥(인텔판)에서는 arm64 환경을 고르지 않는다 — 'Bad CPU type' 으로 뜨지도 못한다. 애플 실리콘은 예전 그대로.
+case "$(uname -m)" in
+  x86_64) _ENVS="python_env_x86_64 python_env" ;;
+  *)      _ENVS="python_env_arm64 python_env" ;;
+esac
 # 새 위치(조직 폴더 없음) 와 옛 위치(Miyo/ 밑) 를 모두 후보로.
 for D in $(ls -1dt "$SUP"/*/ "$SUP"/Miyo/*/ 2>/dev/null); do
-  for E in python_env_arm64 python_env; do
+  for E in $_ENVS; do
     P="$D$E/bin/python3"
     [ -x "$P" ] && exec "$P" -m yt_dlp "$@"
   done

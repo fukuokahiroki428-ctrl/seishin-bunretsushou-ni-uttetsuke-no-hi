@@ -307,6 +307,49 @@ int main(int argc, char *argv[])
                           << (ok ? QStringLiteral("· 인증서 %1개").arg(cas) : QStringLiteral("· 사용 불가"));
     });
 
+#ifdef Q_OS_MACOS
+    // ★ GPU 없이 그리기(선택) — OpenCore Legacy Patcher 로 Ventura 를 올린 옛 인텔 맥(2014 MacBook Pro · Haswell Iris)용.
+    //   웹 내용은 이미 GPU 를 끄고 그린다(위 QTWEBENGINE_CHROMIUM_FLAGS · 캡처 Chrome 도 --disable-gpu 계열이 기본).
+    //   남는 것은 본 창이 그 그림을 화면에 합성하는 Qt Quick(Metal)이다 — 루트 패치가 덜 되면 여기서 창이 검게 나올 수 있다.
+    //   켜면 그 합성도 소프트웨어로(QT_QUICK_BACKEND=software · Qt 6.11.3 x86_64 에서 웹 화면이 그려지는 것을 확인).
+    //   기본은 그대로(끔) — 검증할 기계가 없으니 켜는 길만 둔다. 화면이 검으면 설정 칸에 손이 닿지 않으므로
+    //   환경 변수 · 실행 인자 · 데이터 폴더의 표시 파일(터미널에서 touch) 셋 중 하나로 켠다. MainWindow(웹 화면) 전에.
+    {
+        const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        const QString flagFile = dataDir + QStringLiteral("/software_render");
+        QString why;
+        if (qEnvironmentVariable("HANISHIKI_SOFTWARE_RENDER") == QLatin1String("1")) why = QStringLiteral("환경 변수");
+        else if (app.arguments().contains(QStringLiteral("--software-render"))) why = QStringLiteral("실행 인자");
+        else if (QFileInfo::exists(flagFile)) why = QStringLiteral("표시 파일");
+        if (!why.isEmpty()) {
+            if (qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")) qputenv("QT_QUICK_BACKEND", "software");
+            qputenv("HANISHIKI_SOFTWARE_RENDER", "1");   // 자식(캡처 Chrome 등)이 알 수 있게
+            qInfo().noquote() << QStringLiteral("[gpu] GPU 없이 그리기 켜짐(%1) — 본 창 합성 %2")
+                                     .arg(why, QString::fromLocal8Bit(qgetenv("QT_QUICK_BACKEND")));
+        }
+#if defined(__x86_64__)
+        // OCLP 맥이면 한 줄 알린다(무엇을 바꾸지는 않는다). 흔적: Dortania 폴더 · 루트 패치 기록 · NVRAM 의 OCLP-Version.
+        QString oclp;
+        for (const char *p : {"/Library/Application Support/Dortania",
+                              "/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist"})
+            if (QFileInfo::exists(QString::fromLatin1(p))) { oclp = QString::fromLatin1(p); break; }
+        if (oclp.isEmpty()) {
+            QProcess nv;
+            nv.start(QStringLiteral("/usr/sbin/nvram"), {QStringLiteral("4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:OCLP-Version")});
+            if (nv.waitForFinished(1500) && nv.exitStatus() == QProcess::NormalExit && nv.exitCode() == 0) {
+                const QString v = QString::fromUtf8(nv.readAllStandardOutput()).section(QLatin1Char('\t'), 1).trimmed();
+                if (!v.isEmpty()) oclp = QStringLiteral("NVRAM OCLP-Version ") + v;
+            } else if (nv.state() != QProcess::NotRunning) {
+                nv.kill(); nv.waitForFinished(1000);
+            }
+        }
+        if (!oclp.isEmpty())
+            qInfo().noquote() << QStringLiteral("[gpu] OpenCore Legacy Patcher 맥(%1) — 본 창이 검거나 깜빡이면 '%2' 를 만들고 다시 켜면 GPU 없이 그립니다%3")
+                                     .arg(oclp, flagFile, why.isEmpty() ? QString() : QStringLiteral(" (지금 켜짐)"));
+#endif
+    }
+#endif
+
     MainWindow window;
     window.show();
 

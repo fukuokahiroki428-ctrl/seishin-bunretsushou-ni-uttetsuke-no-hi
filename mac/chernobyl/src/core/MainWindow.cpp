@@ -6,6 +6,7 @@
 #include <QUrlQuery>
 #include <QDateTime>
 #include <atomic>
+#include <type_traits>   // 인텔판 msg<> — 큰 구조체 반환은 objc_msgSend_stret
 #include "Config.h"
 #include <QResizeEvent>
 #include "HanishikiBackend.h"
@@ -697,9 +698,25 @@ struct NsRect { double x, y, w, h; };    // CGRect 와 같은 모양
 
 static std::atomic<bool> g_dragHover{false};
 
+// ★ 인텔판(x86_64): 16바이트를 넘는 구조체(NsRect = double 넷, 32바이트)를 돌려받는 메시지는
+//   objc_msgSend 가 아니라 objc_msgSend_stret 으로 보내야 한다. x86_64 ABI 는 큰 구조체를 숨은
+//   포인터(첫 인자)로 돌려주는데, objc_msgSend 로 부르면 그 포인터 자리에 self 가 밀려 들어가
+//   첫 창 끌기(win.frame)에서 죽는다. 16바이트 이하(NsPt)는 레지스터(xmm0/xmm1)로 오니 그대로.
+//   arm64 에는 objc_msgSend_stret 이 없다(선언부터 막힘) — x86_64 에서만 컴파일한다.
+template <typename R, typename = void>
+struct MsgNeedsStret : std::false_type {};
+template <typename R>
+struct MsgNeedsStret<R, std::enable_if_t<!std::is_void_v<R>>>
+    : std::bool_constant<(sizeof(R) > 16)> {};
+
 template <typename R, typename... A>
 static inline R msg(id obj, const char *sel, A... a)
 {
+#if defined(__x86_64__)
+    if constexpr (MsgNeedsStret<R>::value)
+        return reinterpret_cast<R (*)(id, SEL, A...)>(objc_msgSend_stret)(obj, sel_registerName(sel), a...);
+    else
+#endif
     return reinterpret_cast<R (*)(id, SEL, A...)>(objc_msgSend)(obj, sel_registerName(sel), a...);
 }
 
