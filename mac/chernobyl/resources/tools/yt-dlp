@@ -38,6 +38,10 @@ fi
 
 SUP="$HOME/Library/Application Support"
 # 새 위치(조직 폴더 없음) 와 옛 위치(Miyo/ 밑) 를 모두 후보로.
+# ★ 알려 둔다(검토 L2): 이 고리는 지금 아무것도 잡지 않는다 — $(ls …) 가 'Application Support' 의 공백에서 갈려
+#   D 가 '…/Application' · 'Support/…/' 로 나온다. 앱이 부르면 위 HANISHIKI_PYTHON 이, 직접 부르면 아래 번들
+#   python_env 가 잡는다(인텔판 번들은 x86_64 파이썬). 되살리면 애플 실리콘판의 고르는 순서가 바뀌고 다른 앱 폴더의
+#   python_env 까지 잡을 수 있어 그대로 둔다 — 그래서 인텔용 후보 이름도 여기 넣지 않는다.
 for D in $(ls -1dt "$SUP"/*/ "$SUP"/Miyo/*/ 2>/dev/null); do
   for E in python_env_arm64 python_env; do
     P="$D$E/bin/python3"

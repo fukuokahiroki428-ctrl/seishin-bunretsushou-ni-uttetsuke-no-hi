@@ -18926,8 +18926,14 @@ if __name__ == "__main__":
     //   옛 설치에서 남은 외부본이 있으면 그게 먼저 잡혀 '고친 줄 알았는데 옛 환경이
     //   도는' 상태가 되므로, 후보에서 뺀다.
     QString py;
+    // ★ 인텔판(x86_64)은 arm64 파이썬을 후보로 두지 않는다 — 있으면 'Bad CPU type' 으로 뜨지도 못한다.
+#if defined(__x86_64__)
+    const QString archEnv = QStringLiteral("/python_env_x86_64/bin/python3");
+#else
+    const QString archEnv = QStringLiteral("/python_env_arm64/bin/python3");
+#endif
     for (const QString &cand : { Common::activePythonEnvDir() + "/bin/python3",
-                                 Common::bundledResourcesDir() + "/python_env_arm64/bin/python3",
+                                 Common::bundledResourcesDir() + archEnv,
                                  Common::bundledResourcesDir() + "/python_env/bin/python3",
                                  QStringLiteral("/usr/bin/python3") }) {
         if (QFileInfo(cand).isExecutable()) { py = cand; break; }

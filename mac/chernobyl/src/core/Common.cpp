@@ -1636,6 +1636,10 @@ QStringList pythonCandidates()
 #ifdef Q_OS_WIN
     list << "python" << "python3";
 #else
+#if defined(__x86_64__)
+    // ★ 인텔 맥의 Homebrew 는 /usr/local 이다(/opt/homebrew 는 애플 실리콘 자리) — 번들 파이썬이 없을 때의 폴백만.
+    list << "/usr/local/bin/python3.14" << "/usr/local/bin/python3";
+#endif
     list << "/opt/homebrew/bin/python3.14" << "/opt/homebrew/bin/python3" << "python3";
 #endif
     return list;
@@ -1665,7 +1669,11 @@ QStringList bundledRequirements(bool stripPins)
         while (!f.atEnd()) {
             QString line = QString::fromUtf8(f.readLine()).trimmed();
             if (line.isEmpty() || line.startsWith('#')) continue;
-            out << (stripPins ? nameOnly(line) : line);
+            // ★ 한 꾸러미가 환경 표지로 두 줄일 수 있다(cryptography — 인텔 맥은 48, 그 밖은 50).
+            //   고정을 떼면 같은 이름이 둘이 되니 한 번만 넣는다. 고정본 쪽은 두 줄 그대로 — 표지는 pip 가 가린다.
+            const QString item = stripPins ? nameOnly(line) : line;
+            if (stripPins && out.contains(item, Qt::CaseInsensitive)) continue;
+            out << item;
         }
         f.close();
         if (!out.isEmpty()) {
@@ -1716,6 +1724,45 @@ QString maskSecret(const QString &value, const QString &who)
         return QStringLiteral("%1: (없음)").arg(name);
     return QStringLiteral("%1: 있음 (%2자, 가려짐)").arg(name).arg(value.length());
 }
+
+#if defined(Q_OS_MACOS) && defined(__x86_64__)
+// ★ 인텔판(x86_64) pip 제약 파일 — PIP_CONSTRAINT 로 넘긴다.
+//   cryptography 49 부터는 macOS x86_64 휠이 없다. 갱신은 판 고정을 떼고 '최신' 을 달라고 하므로(모듈 업데이트 ·
+//   켤 때 갱신), 제약이 없으면 pip 가 50 의 소스를 받아 Rust 로 빌드하려다 실패하고 매번 '받지 못했습니다' 가 남는다.
+//   의존으로 끌려오는 경우(atproto · browser_cookie3 등)도 같은 제약을 받게 명령줄이 아니라 환경으로 건다.
+//   ★ 경로가 아니라 file:// 주소로 넘긴다 — pip 는 이 환경 변수를 공백으로 쪼갠다("Application Support" 가 둘로 갈려
+//     '제약 파일을 못 연다' 로 모든 설치가 실패한다 · 시험으로 확인). 주소는 공백을 %20 으로 담는다.
+//   애플 실리콘판에는 이 코드가 없다(동작 그대로).
+static QString pipConstraintUrl()
+{
+    // ★ 경로 · 주소만 한 번 정하고, 파일은 부를 때마다 있는지 본다(검토 L5).
+    //   주소를 통째로 묶어 두면 앱이 켜진 사이 파일이 지워졌을 때(데이터 폴더 정리 · 복원) 모든 pip 가
+    //   'Could not open requirements file' 로 끝까지 실패한다. 없으면 다시 쓰고, 그것도 안 되면 빈 값(제약 없이).
+    static const QString path = []() -> QString {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        return dir.isEmpty() ? QString() : dir + QStringLiteral("/pip_constraints_x86_64.txt");
+    }();
+    if (path.isEmpty()) return QString();
+    static const QString url = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+    static const QByteArray body =
+        "# Hanishiki (Intel/x86_64) - app-written; rewritten on start\n"
+        "# cryptography 49+ ships no macOS x86_64 wheel\n"
+        "cryptography<49\n";
+    static QMutex mu;                  // 여러 뒷일 스레드가 동시에 부를 수 있다
+    static bool checked = false;       // 내용 비교는 처음 한 번만(그 뒤로는 있는지만)
+    QMutexLocker lk(&mu);
+    if (checked && QFileInfo::exists(path)) return url;
+    QFile f(path);
+    const bool same = f.open(QIODevice::ReadOnly) && f.readAll() == body;
+    f.close();
+    if (!same && !writeFileAtomic(path, body)) {
+        qWarning().noquote() << "[pip] 제약 파일을 쓰지 못함 — 제약 없이 진행";
+        return QString();
+    }
+    checked = true;
+    return url;
+}
+#endif
 
 QProcessEnvironment bundledProcessEnv()
 {
@@ -1798,6 +1845,11 @@ QProcessEnvironment bundledProcessEnv()
 #endif
 
     env.insert("PYTHONDONTWRITEBYTECODE", "1");
+#if defined(Q_OS_MACOS) && defined(__x86_64__)
+    // ★ 인텔판: 앱이 부르는 pip(모듈 업데이트 · 켤 때 갱신 · 파이썬 교체 · 환경 복구)이 전부 이 환경을 쓴다 —
+    //   여기 한 곳에 제약을 걸어 x86_64 휠이 없는 판(cryptography 49+)을 고르지 않게 한다(pipConstraintUrl 설명).
+    if (const QString c = pipConstraintUrl(); !c.isEmpty()) env.insert("PIP_CONSTRAINT", c);
+#endif
     return env;
 }
 
