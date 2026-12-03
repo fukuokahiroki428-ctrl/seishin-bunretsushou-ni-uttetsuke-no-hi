@@ -40,11 +40,15 @@ sync_one() {   # $1=소스 $2=번들 안 상대경로
     fi
 }
 
-sync_one "$SRCROOT/resources/tools/ffmpeg"      "Contents/MacOS/ffmpeg"
-sync_one "$SRCROOT/resources/tools/ffprobe"     "Contents/MacOS/ffprobe"
-sync_one "$SRCROOT/resources/tools/deno"        "Contents/MacOS/deno"
+# ★ 아키텍처마다 다른 실행 파일(ffmpeg · ffprobe · deno · rclone)의 '소스' 자리 — 인텔판(build-x86_64.sh · CMake 의 인텔 구성)은
+#   HANISHIKI_BIN_TOOLS_DIR=assets-x86_64/tools 를 넘긴다. 넘기지 않으면(애플 실리콘판) 예전과 같은 resources/tools.
+#   이것이 없으면 인텔 번들의 x86_64 도구를 resources/tools 의 arm64 판이 '더 새것' 이라며 다시 덮는다.
+BIN_TOOLS="${HANISHIKI_BIN_TOOLS_DIR:-$SRCROOT/resources/tools}"
+sync_one "$BIN_TOOLS/ffmpeg"      "Contents/MacOS/ffmpeg"
+sync_one "$BIN_TOOLS/ffprobe"     "Contents/MacOS/ffprobe"
+sync_one "$BIN_TOOLS/deno"        "Contents/MacOS/deno"
 sync_one "$SRCROOT/resources/tools/yt-dlp"      "Contents/Resources/tools/yt-dlp"
-sync_one "$SRCROOT/resources/tools/rclone"      "Contents/Resources/tools/rclone"
+sync_one "$BIN_TOOLS/rclone"      "Contents/Resources/tools/rclone"
 sync_one "$SRCROOT/resources/html/index.html"   "Contents/Resources/html/index.html"
 
 # 자동 재서명 도구 — 앱이 스스로 봉인을 복구할 때 쓴다(런타임이 이걸 부른다).
@@ -62,7 +66,8 @@ done
 #   ★ cp -Rp 여야 한다. cmake -E copy_directory 나 cp -R 은 심볼릭 링크를 따라가
 #     실체를 복제해서 356MB 가 1.0GB 로 불고, 프레임워크 구조가 깨져 codesign 이
 #     실패한다(실제로 겪었다).
-CHROMIUM_SRC="$SRCROOT/resources/chromium/Chromium.app"
+#   ★ 인텔판은 HANISHIKI_CHROMIUM_APP 로 mac-x64 판(assets-x86_64/chromium/Chromium.app)을 넘긴다.
+CHROMIUM_SRC="${HANISHIKI_CHROMIUM_APP:-$SRCROOT/resources/chromium/Chromium.app}"
 CHROMIUM_DST="$APPDIR/Contents/Resources/chromium/Chromium.app"
 if [ -d "$CHROMIUM_SRC" ] && [ ! -d "$CHROMIUM_DST" ]; then
     mkdir -p "$(dirname "$CHROMIUM_DST")"

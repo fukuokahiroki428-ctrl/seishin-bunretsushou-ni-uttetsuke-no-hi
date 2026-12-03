@@ -269,10 +269,22 @@ if(APPLE)
         OUTPUT_NAME "${APP_NAME}"
     )
 
+    # ★ 아키텍처마다 다른 부품(실행 파일 도구 · 캡처 Chromium · 번들 파이썬)을 어디서 가져올지.
+    #   기본값은 지금까지의 애플 실리콘(arm64) 자리 그대로다 — 애플 실리콘판 빌드는 아무것도 넘기지 않으므로 예전과 똑같이 돈다.
+    #   인텔판(build-x86_64.sh)만 assets-x86_64/ 를 넘긴다. 같은 이름(ffmpeg 등)의 arm64 판과 x86_64 판이 한 폴더에 섞이지 않게
+    #   폴더째 갈라 둔다. yt-dlp(셸 래퍼) · exiftool(perl 스크립트) 은 아키텍처와 무관해 resources/tools 에서 그대로 가져온다.
+    set(HANISHIKI_BIN_TOOLS_DIR "${CMAKE_SOURCE_DIR}/resources/tools" CACHE PATH
+        "ffmpeg · ffprobe · deno · rclone 실행 파일이 있는 폴더(인텔판: assets-x86_64/tools)")
+    set(HANISHIKI_CHROMIUM_APP "${CMAKE_SOURCE_DIR}/resources/chromium/Chromium.app" CACHE PATH
+        "번들할 캡처용 Chromium.app(인텔판: assets-x86_64/chromium/Chromium.app)")
+    set(HANISHIKI_PYTHON_ARCH "arm64" CACHE STRING
+        "번들 파이썬의 아키텍처 — arm64(기본) · x86_64(인텔판)")
+    message(STATUS "아키텍처 부품: 도구 ${HANISHIKI_BIN_TOOLS_DIR} · Chromium ${HANISHIKI_CHROMIUM_APP} · 파이썬 ${HANISHIKI_PYTHON_ARCH}")
+
     # Post-build: copy yt-dlp and ffmpeg into the app bundle
     set(YTDLP_PATH "${CMAKE_SOURCE_DIR}/resources/tools/yt-dlp")
-    set(FFMPEG_PATH "${CMAKE_SOURCE_DIR}/resources/tools/ffmpeg")
-    set(FFPROBE_PATH "${CMAKE_SOURCE_DIR}/resources/tools/ffprobe")
+    set(FFMPEG_PATH "${HANISHIKI_BIN_TOOLS_DIR}/ffmpeg")
+    set(FFPROBE_PATH "${HANISHIKI_BIN_TOOLS_DIR}/ffprobe")
 
     if(EXISTS "${YTDLP_PATH}")
         # ★ yt-dlp 는 셸 래퍼(python -m yt_dlp) → Resources/tools/ 에 둔다.
@@ -308,7 +320,7 @@ if(APPLE)
 
     # ★ deno — yt-dlp 2025+ 가 YouTube nsig/서명 해독에 쓰는 JS 런타임.
     #   없으면 시스템 deno 로 폴백(없으면 yt-dlp 내장 JS, 덜 안정). MacOS/ 에 두면 yt-dlp 가 PATH 로 찾음.
-    set(DENO_PATH "${CMAKE_SOURCE_DIR}/resources/tools/deno")
+    set(DENO_PATH "${HANISHIKI_BIN_TOOLS_DIR}/deno")
     if(EXISTS "${DENO_PATH}")
         add_custom_command(TARGET Hanishiki POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -319,7 +331,7 @@ if(APPLE)
     endif()
 
     # ★ rclone — WebDAV/SFTP/S3/Mountain Duck 호환 (50+ protocol, MIT 라이센스)
-    set(RCLONE_PATH "${CMAKE_SOURCE_DIR}/resources/tools/rclone")
+    set(RCLONE_PATH "${HANISHIKI_BIN_TOOLS_DIR}/rclone")
     if(EXISTS "${RCLONE_PATH}")
         add_custom_command(TARGET Hanishiki POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:Hanishiki>/Contents/Resources/tools"
@@ -340,7 +352,7 @@ if(APPLE)
 
     # ★ Chromium 번들 — Chrome for Testing (~340MB, BSD)
     #   사용자 시스템 Chrome 의존성 제거. 캡쳐 전용 Chromium 자체 동봉.
-    set(CHROMIUM_SRC "${CMAKE_SOURCE_DIR}/resources/chromium/Chromium.app")
+    set(CHROMIUM_SRC "${HANISHIKI_CHROMIUM_APP}")
     # ★ 없으면 조용히 건너뛰지 않는다.
     #   예전엔 if(EXISTS) 가 거짓이면 아무 말이 없어서, 번들에 Chromium 이 들어간 줄
     #   알고 넘어갔다. 실제로는 빠진 채 배포됐고 앱은 시스템 Chrome 으로 떨어졌다.
@@ -430,8 +442,13 @@ if(APPLE)
     endif()
 
     # Bundle Python venv
+    # ★ arm64(기본)이면 예전과 똑같이 인자 하나로 부른다. 인텔판만 둘째 인자로 x86_64 를 넘긴다(x86_64 tarball · x86_64 wheel).
+    set(_BUNDLE_PY_ARGS "$<TARGET_BUNDLE_DIR:Hanishiki>")
+    if(NOT HANISHIKI_PYTHON_ARCH STREQUAL "arm64")
+        list(APPEND _BUNDLE_PY_ARGS "${HANISHIKI_PYTHON_ARCH}")
+    endif()
     add_custom_command(TARGET Hanishiki POST_BUILD
-        COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/bundle_python.sh" "$<TARGET_BUNDLE_DIR:Hanishiki>"
+        COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/bundle_python.sh" ${_BUNDLE_PY_ARGS}
         COMMENT "Bundling Python venv (twikit, httpx, atproto)"
     )
 
@@ -480,12 +497,16 @@ if(APPLE)
 
     # ★ requirements.txt 번들 — Python 업그레이드 시 이 파일을 읽어 패키지를 다시 깐다.
     #   없으면 코드 안 최소 목록으로 폴백하지만 버전 고정이 사라지므로 반드시 넣는다.
+    # ★ 인텔판(HANISHIKI_PYTHON_ARCH=x86_64)은 bundle_python.sh 가 cryptography 를 48.0.1 로 고친 사본을 이미 써 두었다 —
+    #   여기서 공용 파일로 덮으면 앱이 50.0.1(인텔 wheel 없음)을 고정판으로 읽는다. 애플 실리콘판(기본 arm64 · 그 밖의 값)은 예전 그대로 복사한다.
+    if(NOT HANISHIKI_PYTHON_ARCH STREQUAL "x86_64")
     add_custom_command(TARGET Hanishiki POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/../../requirements.txt"
             "$<TARGET_BUNDLE_DIR:Hanishiki>/Contents/Resources/requirements.txt"
         COMMENT "Bundling requirements.txt"
     )
+    endif()
 
     # ★ 보관함 질의응답 스크립트 — 색인/질문/디스코드 부품.
     #   저장소에만 있으면 배포본 사용자는 쓸 수 없다.
@@ -555,8 +576,17 @@ if(APPLE)
     #   항상 도는 이 타겟이 소스와 번들을 다시 맞춘다. build.sh 도 같은 스크립트를
     #   부르므로, cmake 를 직접 부르는 경로(IDE·CI)에서도 똑같이 보호된다.
     #   반드시 codesign_verify 앞에서 — 자원이 바뀌면 서명이 어긋나기 때문이다.
+    # ★ 인텔판이면 sync_resources.sh 에 인텔 부품 자리를 알린다 — 안 그러면 '소스' 로 resources/tools 의 arm64 ffmpeg 등을 보고
+    #   번들의 x86_64 판을 arm64 로 다시 덮는다. 기본(애플 실리콘판)에서는 _SYNC_ENV 가 비어 명령이 예전과 똑같다.
+    set(_SYNC_ENV "")
+    if(NOT HANISHIKI_BIN_TOOLS_DIR STREQUAL "${CMAKE_SOURCE_DIR}/resources/tools"
+       OR NOT HANISHIKI_CHROMIUM_APP STREQUAL "${CMAKE_SOURCE_DIR}/resources/chromium/Chromium.app")
+        set(_SYNC_ENV ${CMAKE_COMMAND} -E env
+            "HANISHIKI_BIN_TOOLS_DIR=${HANISHIKI_BIN_TOOLS_DIR}"
+            "HANISHIKI_CHROMIUM_APP=${HANISHIKI_CHROMIUM_APP}")
+    endif()
     add_custom_target(sync_resources ALL
-        COMMAND bash "${CMAKE_SOURCE_DIR}/sync_resources.sh" "$<TARGET_BUNDLE_DIR:Hanishiki>"
+        COMMAND ${_SYNC_ENV} bash "${CMAKE_SOURCE_DIR}/sync_resources.sh" "$<TARGET_BUNDLE_DIR:Hanishiki>"
         COMMENT "Syncing bundled resources from source (always runs)"
         VERBATIM
     )
