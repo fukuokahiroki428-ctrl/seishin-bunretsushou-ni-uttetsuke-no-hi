@@ -1,0 +1,242 @@
+# -*- coding: utf-8 -*-
+"""번들의 아키텍처 · 최소 macOS 읽기 — 애플 실리콘판(arm64)과 인텔판(x86_64 · macOS 13 Ventura)을 가른다.
+
+    from lib import arch
+    arch.edition(app)                         # "x86_64"(인텔판) · "arm64"(애플 실리콘판) · "universal" · ""(모름)
+    r = arch.check(app, "x86_64", "13.0")     # 번들 안 모든 Mach-O 가 x86_64 를 담고 그 판의 minos ≤ 13.0 인가
+    r["missing"], r["too_new"], r["plist_min"]
+
+★ 왜 lipo · vtool 을 부르지 않고 직접 읽나
+  · 번들에 Mach-O 가 수천 개(파이썬 확장 모듈 · Qt · Chrome)라 파일마다 두 번씩 도구를 띄우면 몇 분이 걸린다.
+    머리(fat 머리 · mach 머리 · 적재 명령)만 읽으면 몇 초다.
+  · 순수 파이썬이라 가짜 Mach-O 로 단위 시험(tests/unit_arch.py)을 할 수 있다 — 앱도 도구도 없이.
+  · vtool -show-build 와 같은 값을 본다: LC_BUILD_VERSION(macOS)의 minos, 옛 파일은 LC_VERSION_MIN_MACOSX 의 version.
+    둘 다 없는 아주 옛 파일은 '모름' — 넘는다고 보지 않는다(그런 파일은 10.x 시절 것이다).
+★ 판(edition)은 실행 파일(Info.plist 의 CFBundleExecutable)의 아키텍처로 가른다. 인텔판은 x86_64 만 담고,
+  애플 실리콘판은 arm64 만 담는다(build.sh 의 arm64 게이트). 둘 다 담으면 universal — 지금은 만들지 않는다.
+★ 로제타 아래(arch -x86_64) 파이썬에서는 platform.machine() 이 x86_64 라고 거짓말한다 — 하드웨어는 sysctl hw.optional.arm64 로 본다.
+"""
+from __future__ import annotations
+
+import os
+import platform
+import struct
+import subprocess
+from pathlib import Path
+
+from . import paths
+
+# mach/machine.h
+CPU_ARCH_ABI64 = 0x01000000
+CPU_TYPE_X86 = 7
+CPU_TYPE_X86_64 = CPU_TYPE_X86 | CPU_ARCH_ABI64
+CPU_TYPE_ARM = 12
+CPU_TYPE_ARM64 = CPU_TYPE_ARM | CPU_ARCH_ABI64
+CPU_TYPE_ARM64_32 = CPU_TYPE_ARM | 0x02000000
+CPU_TYPE_POWERPC = 18
+LC_VERSION_MIN_MACOSX = 0x24
+LC_BUILD_VERSION = 0x32
+PLATFORM_MACOS = 1
+
+FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")                     # 큰 끝(fat 머리는 늘 big-endian)
+THIN_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",                    # 작은 끝 64 · 32
+               b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")                    # 큰 끝(ppc — 옛 것)
+
+# ★ 인텔 맥에서 도는 슬라이스. x86_64h 는 Haswell 이상 전용인데 2014 MacBook Pro 13"(Iris 5100)가 Haswell 이라 함께 친다.
+X86_NAMES = ("x86_64", "x86_64h")
+ARM_NAMES = ("arm64", "arm64e")
+
+
+def _cpu_name(cputype: int, subtype: int) -> str:
+    sub = subtype & 0x00FFFFFF
+    if cputype == CPU_TYPE_X86_64:
+        return "x86_64h" if sub == 8 else "x86_64"
+    if cputype == CPU_TYPE_ARM64:
+        # ★ 포인터 인증 ABI 깃발(0x80000000)이 서면 arm64e 계열이다 — macOS 27 의 perl 번들 셋째 조각(lipo 'arm64e.x1')이 이 꼴
+        return "arm64e" if (sub == 2 or subtype & 0x80000000) else "arm64"
+    if cputype == CPU_TYPE_X86:
+        return "i386"
+    if cputype == CPU_TYPE_ARM64_32:
+        return "arm64_32"
+    if cputype == CPU_TYPE_ARM:
+        return "arm"
+    if cputype == CPU_TYPE_POWERPC:
+        return "ppc"
+    return "cpu%d" % cputype
+
+
+def ver_str(v: int) -> str:
+    """xxxx.yy.zz 꾸러미(앞 16비트 · 8 · 8) → '13.0' · '10.15.4'"""
+    s = "%d.%d" % (v >> 16, (v >> 8) & 0xFF)
+    return s + (".%d" % (v & 0xFF) if v & 0xFF else "")
+
+
+def ver_tuple(s) -> tuple:
+    out = []
+    for part in str(s or "").strip().split("."):
+        try:
+            out.append(int(part))
+        except ValueError:
+            break
+    while len(out) < 3:
+        out.append(0)
+    return tuple(out[:3])
+
+
+def _thin(f, off: int):
+    """off 자리의 mach 머리 하나 → (이름, minos 글 또는 None). 읽지 못하면 None."""
+    f.seek(off)
+    head = f.read(32)
+    if len(head) < 28 or head[:4] not in THIN_MAGICS:
+        return None
+    end = "<" if head[:4] in THIN_MAGICS[:2] else ">"
+    is64 = head[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf")
+    cputype, subtype, _ftype, ncmds, sizeofcmds = struct.unpack(end + "iIIII", head[4:24])
+    hsize = 32 if is64 else 28
+    if ncmds > 0x10000 or sizeofcmds > 0x1000000:          # 깨진 머리 — 엉뚱하게 큰 값을 읽지 않는다
+        return _cpu_name(cputype, subtype), None
+    f.seek(off + hsize)
+    cmds = f.read(sizeofcmds)
+    minos, old = None, None
+    p = 0
+    for _ in range(ncmds):
+        if p + 8 > len(cmds):
+            break
+        cmd, size = struct.unpack(end + "II", cmds[p:p + 8])
+        if size < 8:
+            break
+        if cmd == LC_BUILD_VERSION and p + 16 <= len(cmds):
+            plat, mo = struct.unpack(end + "II", cmds[p + 8:p + 16])
+            if plat == PLATFORM_MACOS:
+                minos = ver_str(mo)
+        elif cmd == LC_VERSION_MIN_MACOSX and p + 12 <= len(cmds):
+            old = ver_str(struct.unpack(end + "I", cmds[p + 8:p + 12])[0])
+        p += size
+    return _cpu_name(cputype, subtype), (minos or old)
+
+
+def slices(path) -> list:
+    """Mach-O 파일의 슬라이스 [(이름, minos 또는 None)]. Mach-O 가 아니면 []."""
+    try:
+        with open(path, "rb") as f:
+            magic = f.read(8)
+            if magic[:4] in THIN_MAGICS:
+                one = _thin(f, 0)
+                return [one] if one else []
+            if magic[:4] not in FAT_MAGICS or len(magic) < 8:
+                return []
+            n = struct.unpack(">I", magic[4:8])[0]
+            # ★ 자바 class 파일도 머리가 cafebabe 다 — 그쪽은 이 자리가 판 번호(45 이상)라 슬라이스 수로 가린다(file(1) 과 같은 꾀).
+            if n == 0 or n > 30:
+                return []
+            is64 = magic[:4] == b"\xca\xfe\xba\xbf"
+            ent = 32 if is64 else 20
+            table = f.read(n * ent)
+            out = []
+            for i in range(n):
+                e = table[i * ent:(i + 1) * ent]
+                if len(e) < ent:
+                    break
+                if is64:
+                    _ct, _st, off = struct.unpack(">iIQ", e[:16])
+                else:
+                    _ct, _st, off = struct.unpack(">iII", e[:12])
+                one = _thin(f, off)
+                if one:
+                    out.append(one)
+            return out
+    except OSError:
+        return []
+
+
+def is_macho(path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            m = f.read(8)
+    except OSError:
+        return False
+    if m[:4] in THIN_MAGICS:
+        return True
+    # ★ fat 머리는 자바 class 와 같다 — 슬라이스 수(1~30)까지 봐야 class 파일을 'x86_64 없음' 으로 잡지 않는다
+    return m[:4] in FAT_MAGICS and len(m) == 8 and 0 < struct.unpack(">I", m[4:8])[0] <= 30
+
+
+def macho_files(app) -> list:
+    """번들(Contents) 안 모든 Mach-O — 실행 권한 · 확장자가 아니라 파일 머리로 고른다(doctor 와 같은 규칙 · 링크는 뺀다)."""
+    out = []
+    for root, _dirs, files in os.walk(Path(app) / "Contents"):
+        for fn in files:
+            p = Path(root) / fn
+            if not p.is_symlink() and p.is_file() and is_macho(p):
+                out.append(p)
+    return sorted(out)
+
+
+def exe_archs(app) -> list:
+    exe = Path(app) / "Contents" / "MacOS" / (paths.info_plist(app).get("CFBundleExecutable") or Path(app).stem)
+    return [s[0] for s in slices(exe)]
+
+
+def edition(app) -> str:
+    a = set(exe_archs(app))
+    x, m = bool(a & set(X86_NAMES)), bool(a & set(ARM_NAMES))
+    return "universal" if x and m else "x86_64" if x else "arm64" if m else ""
+
+
+def want_names(want: str) -> tuple:
+    return X86_NAMES if want.startswith("x86_64") else ARM_NAMES if want.startswith("arm64") else (want,)
+
+
+def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
+    """번들 정적 게이트(build-x86_64.sh 와 같은 규칙).
+
+    missing  — want 슬라이스가 없는 파일 [(상대 경로, '담은 판들')]
+    too_new  — want 슬라이스의 minos 가 max_minos 를 넘는 파일 [(상대 경로, minos)]
+    plist_min — Info.plist 의 LSMinimumSystemVersion(없으면 '') · plist_bad: 그 값이 max_minos 를 넘는가
+    top      — want 슬라이스 minos 의 최대값(넘지 않았을 때 '모두 ≤' 를 보일 때)"""
+    app = Path(app)
+    names = want_names(want)
+    lim = ver_tuple(max_minos) if max_minos else None
+    files = macho_files(app)
+    missing, too_new = [], []
+    top = None
+    for p in files:
+        ss = slices(p)
+        rel = str(p.relative_to(app))
+        hit = [s for s in ss if s[0] in names]
+        if not hit:
+            missing.append((rel, " ".join(s[0] for s in ss) or "?"))
+            continue
+        mins = [s[1] for s in hit if s[1]]
+        if not mins:
+            continue
+        # ★ 같은 계열 슬라이스가 둘(x86_64 + x86_64h)이면 낮은 쪽이 돈다고 보지 않는다 — 모두 넘지 않아야 한다
+        worst = max(mins, key=ver_tuple)
+        if top is None or ver_tuple(worst) > ver_tuple(top):
+            top = worst
+        if lim and ver_tuple(worst) > lim:
+            too_new.append((rel, worst))
+    pm = str(paths.info_plist(app).get("LSMinimumSystemVersion") or "") if plist else ""
+    return {"files": len(files), "missing": missing, "too_new": too_new, "top": top or "",
+            "plist_min": pm, "plist_bad": bool(plist and lim and pm and ver_tuple(pm) > lim)}
+
+
+def host_is_arm64() -> bool:
+    """이 맥의 하드웨어가 애플 실리콘인가 — 로제타 아래에서 돌아도 참."""
+    try:
+        r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip() in ("0", "1"):
+            return r.stdout.strip() == "1"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return platform.machine() == "arm64"
+
+
+def rosetta_ok() -> bool:
+    """x86_64 프로그램이 이 맥에서 돌 수 있는가 — 인텔 맥이면 늘 참, 애플 실리콘이면 로제타가 깔려 있어야."""
+    if not host_is_arm64():
+        return True
+    try:
+        return subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False

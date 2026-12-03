@@ -15,6 +15,9 @@ python3 akashi/tests/run_all.py                   # 기능 시험 — 크롤 · 
 python3 akashi/iso.py start                       # 격리 사본 하나 띄우기 (끄기: iso.py stop)
 ```
 
+인텔판(x86_64 · macOS 13 Ventura · `build-x86_64/`)은 같은 공구에 `--intel` — 이 맥에선 로제타 격리 사본으로만(포트 9354),
+설치(`install.py`)는 거절한다(번들 ID 가 같아 쓰는 앱을 덮는다). Ventura 에서 도는지는 `arch_gate.py --intel` 이 정적으로 본다.
+
 ## 공구
 
 | 공구 | 하는 일 | 앱 | 바깥 |
@@ -31,6 +34,7 @@ python3 akashi/iso.py start                       # 격리 사본 하나 띄우�
 | `hotfix_lab.py` | 고침 꾸러미 실험실 — 서명 · 바꿔치기 · 판 번호 여덟 가지를 앱에 먹여 봄 | 사본 | — |
 | `drag_watch.py` | 창 끌기 — 사람이 끄는 동안 `[창 끌기]` 기록을 보여 주고 요약 | 사본 | — |
 | `doctor.py` | 정비 점검 — 서명 · 번들 도구 · 파이썬 모듈 · 아키텍처 · 자원 · 자료 폴더 (읽기만) | 없음 | — |
+| `arch_gate.py` | 정적 아키텍처 게이트 — 모든 Mach-O 가 그 판의 아키텍처를 담고 minos 를 넘지 않는가(인텔판: x86_64 · ≤ 13.0) | 없음 | — |
 | `crash_report.py` | 충돌 보고서(.ips) 요약 — 멈춘 스레드 · 우리 코드 줄 · 짐작 (읽기만) | 없음 | — |
 | `shape_dump.py` | 응답 모양 보기 · 두 응답 견주기 — 값은 찍지 않음 | 없음 | — |
 | `privacy_scan.py` | 올리기 전 개인 정보 · 비밀 검사 | 없음 | — |

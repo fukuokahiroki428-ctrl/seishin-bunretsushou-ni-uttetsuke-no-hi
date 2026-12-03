@@ -6,6 +6,7 @@
     python3 akashi/tests/run_all.py --only crawl,viewer     # 고른 것만
     python3 akashi/tests/run_all.py --app <다른 판.app>     # build/ 대신 그 앱으로(옛 판과 견줄 때)
     python3 akashi/tests/run_all.py -v                      # 시험마다 전체 출력
+    python3 akashi/tests/run_all.py --intel                 # 인텔판(build-x86_64/)을 로제타 사본으로 — 포트 9354 · 재료 akashi-tests-x86_64
 
 시험(차례대로):
   capture_cleanup  캡처 Chrome 정리가 이 앱 데이터 폴더의 것만 끄는가(앱 시작 · 좀비 정리 단추 · 진단 수)
@@ -33,6 +34,9 @@
 ★ 재료는 어디에
   시험 사이트 · 가짜 보관 폴더 · 실패했을 때 볼 사본 기록(*_app.log)은 $TMPDIR/akashi-tests(AKASHI_TEST_DIR)에 매번 새로 만든다.
   저장소에는 시험 코드만 둔다.
+★ --intel — 인텔판은 사용자 앱과 번들 ID 가 같아 이 맥에 설치하지 않고 격리 사본으로만(로제타) 돌린다. 애플 실리콘판 시험과
+  같이 돌아도 부딪히지 않게 포트(AKASHI_PORT 9354 · 캡처 Chrome 19623~)와 재료 폴더(AKASHI_TEST_DIR)를 따로 쓴다.
+  로제타 아래에서도 arm64 를 담은 자식은 네이티브로 뜨니, 이 시험이 통과해도 Ventura 에서 도는지는 arch_gate.py 가 본다.
 """
 from __future__ import annotations
 
@@ -40,13 +44,14 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _common as C  # noqa: E402
-from lib import paths  # noqa: E402
+from lib import arch, paths  # noqa: E402
 
 TESTS = ["unit_common", "unit_daemon", "unit_xweb", "unit_organize", "cookie_refresh", "capture_cleanup", "quit_during_hotfix", "viewer", "resume", "youtube_layout", "youtube_complete", "crawl", "crawl_record", "organize", "targets", "early_stop", "deep_walk", "period_walk", "media_coverage", "naikakukai", "proxy_exit", "jst_time", "python_swap", "singlefile"]
 LABEL = {"unit_common": "공통 단위", "unit_daemon": "데몬 단위", "unit_xweb": "X 웹규격", "unit_organize": "정리 단위", "cookie_refresh": "쿠키 갱신", "capture_cleanup": "캡처 정리", "quit_during_hotfix": "끄기", "viewer": "옛 트위터", "resume": "이어받기", "youtube_layout": "저장 방식", "youtube_complete": "_complete 만", "crawl": "크롤러", "crawl_record": "끝까지 기록", "organize": "정리하기", "targets": "대상 목록", "early_stop": "일찍 멈춤", "deep_walk": "창립일까지", "period_walk": "기간 수집", "media_coverage": "글 갈래", "naikakukai": "内閣会 옵션", "proxy_exit": "프록시 출구", "jst_time": "일본 시간", "python_swap": "파이썬 교체", "singlefile": "SingleFile"}
@@ -61,7 +66,8 @@ def run(name: str, verbose: bool, env: dict, timeout: int = 1200):
     except subprocess.TimeoutExpired as e:
         out, code = ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) \
             + "\n시간 초과(%ds)" % timeout, 1
-        subprocess.run([sys.executable, str(C.AKASHI / "iso.py"), "--port", str(C.PORT), "stop", "--wipe"], capture_output=True)
+        subprocess.run([sys.executable, str(C.AKASHI / "iso.py"), "--port", env.get("AKASHI_PORT") or str(C.PORT), "stop", "--wipe"],
+                       capture_output=True)
     log.write_text(out, encoding="utf-8")
     lines = [ln for ln in out.splitlines() if ln.strip()]
     passed = sum(1 for ln in lines if ln.lstrip().startswith("✔"))
@@ -82,6 +88,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="기능 시험 — 격리 사본으로 기능을 실제로 돌려 본다")
     ap.add_argument("--only", help="고른 시험만(쉼표로) — " + ",".join(TESTS))
     ap.add_argument("--app", help="build/ 대신 이 앱으로(.app)")
+    ap.add_argument("--intel", action="store_true", help="인텔판(build-x86_64/ 의 앱)을 로제타 사본으로 · 포트 9354 · 재료 폴더 따로")
     ap.add_argument("-v", "--verbose", action="store_true", help="시험마다 전체 출력")
     a = ap.parse_args()
 
@@ -92,18 +99,33 @@ def main() -> int:
         if bad:
             print("모르는 시험: %s (있는 것: %s)" % (", ".join(bad), ", ".join(TESTS)))
             return 2
-    env = dict(os.environ, AKASHI_PORT=str(C.PORT))
-    if a.app:
-        app = Path(a.app).resolve()
+    port = C.PORT
+    if a.intel:
+        # ★ 포트 · 재료 폴더를 애플 실리콘판 시험과 따로 — 사람이 AKASHI_PORT · AKASHI_TEST_DIR 을 주었으면 그것
+        if not os.environ.get("AKASHI_PORT"):
+            port = 9354                                              # iso.INTEL_PORT
+        if not os.environ.get("AKASHI_TEST_DIR"):
+            os.environ["AKASHI_TEST_DIR"] = str(Path(tempfile.gettempdir()) / "akashi-tests-x86_64")
+    env = dict(os.environ, AKASHI_PORT=str(port))
+    if a.app or a.intel:
+        app = Path(a.app).resolve() if a.app else paths.find_build_app("x86_64")
+        if app is None:
+            print("인텔판 빌드가 없습니다 — mac/chernobyl 에서 ./build-x86_64.sh 부터")
+            return 2
         if not paths.is_our_app(app):
             print("한이시키 번들이 아닙니다: " + paths.short(app))
             return 2
         env["AKASHI_TEST_APP"] = str(app)
-    app = Path(env["AKASHI_TEST_APP"]) if a.app else paths.find_build_app()
+        env["AKASHI_ISO_APP"] = str(app)      # ★ 시험이 iso.py start 를 바로 부를 때도(--app 없이) 같은 번들로
+        if arch.edition(app) == "x86_64" and not arch.rosetta_ok():
+            print("인텔판인데 이 맥에 로제타가 없습니다 — 돌릴 수 없음")
+            return 2
+    app = Path(env["AKASHI_TEST_APP"]) if (a.app or a.intel) else paths.find_build_app()
     if app is None:
         print("빌드가 없습니다 — mac/chernobyl 에서 ./build.sh 부터")
         return 2
-    print("시험할 앱: %s  %s · 재료: %s" % (paths.short(app), paths.version_of(app), paths.short(C.work_dir())), flush=True)
+    print("시험할 앱: %s  %s · 재료: %s%s" % (paths.short(app), paths.version_of(app), paths.short(C.work_dir()),
+          (" · 인텔판 · 포트 %d" % port) if arch.edition(app) == "x86_64" else ""), flush=True)
     warn = C.env_warning()                 # 덮개 닫힘 · DarkWake — 시험마다 다시 찍히지만 맨 위에 한 번 더(_common 의 ★ 왜 덮개를 보나)
     if warn:
         print(warn, flush=True)
@@ -114,7 +136,7 @@ def main() -> int:
             print("… %s (%s.py)" % (LABEL[n], n), flush=True)
             rows.append((n,) + run(n, a.verbose, env))
     except KeyboardInterrupt:
-        subprocess.run([sys.executable, str(C.AKASHI / "iso.py"), "--port", str(C.PORT), "stop", "--wipe"], capture_output=True)
+        subprocess.run([sys.executable, str(C.AKASHI / "iso.py"), "--port", str(port), "stop", "--wipe"], capture_output=True)
         rows.append(("(멈춤)", 2, 0, 0, "사용자가 멈춤(Ctrl-C)", 0))
 
     print("\n  %-11s %-6s %5s %5s  %s" % ("시험", "결과", "판정", "초", "마지막 줄 / 첫 실패"))

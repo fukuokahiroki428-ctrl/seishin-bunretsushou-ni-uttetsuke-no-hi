@@ -7,6 +7,7 @@
     python3 akashi/iso.py status
     python3 akashi/iso.py log -n 80 --grep 창 끌기
     python3 akashi/iso.py stop
+    python3 akashi/iso.py start --intel         # 인텔판(build-x86_64/) — 로제타로 · 포트 9354(stop/status/log 도 --intel)
 
 ★ 왜 이렇게 띄우나
   · 사용자가 앱을 켜 둔 채 같은 자료 폴더를 쓰는 두 번째 앱을 띄우면 설정·색인을 서로 덮어쓴다.
@@ -15,6 +16,9 @@
   · 끌 때는 우리가 띄운 PID 하나만, 실행 파일 경로와 뜬 시각까지 대조해서 끈다. 이름으로 찾지 않는다.
   · 한 번에 하나를 권한다. 화면 엔진 하나가 수백 MB 를 먹는다(포트를 달리하면 여럿도 된다).
   · --seed-config 로 복사한 설정에는 계정 토큰이 들어 있다. 값은 찍지 않고, 끌 때 사본 폴더째 지운다.
+  · 인텔판(x86_64 전용 번들)은 이 맥(애플 실리콘)에선 로제타로 돈다. 사용자 앱과 번들 ID 가 같아 설치하면 덮으므로
+    격리 사본으로만 띄운다. 기본 포트를 9354 로 달리해(캡처 Chrome 19623~) 애플 실리콘판 시험(9334)과 겹치지 않게 한다.
+    로제타 아래에서도 arm64 를 담은 자식은 네이티브로 뜬다 — 그래서 사본이 돈다고 Ventura 에서 돈다는 뜻은 아니다(arch_gate.py).
 """
 from __future__ import annotations
 
@@ -29,10 +33,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib import paths, proc  # noqa: E402
+from lib import arch, paths, proc  # noqa: E402
 from lib.cdp import CdpError, wait_for_page  # noqa: E402
 
 MARK = ".akashi-iso"          # 이 표식이 있는 폴더만 지운다 — 엉뚱한 폴더를 지울 길을 막는다
+DEFAULT_PORT = 9334
+INTEL_PORT = 9354             # ★ 인텔판 사본의 기본 포트 — 캡처 Chrome 이 19623~ 라 기본 사본(19223~19242)과 겹치지 않는다
 
 
 def base_dir(port: int) -> Path:
@@ -82,10 +88,21 @@ def cmd_start(a) -> int:
               "--port 는 8873~11622 사이로 주십시오" % (port, cap_port))
         return 2
 
-    src_app = Path(a.app).resolve() if a.app else paths.find_build_app()
+    # ★ AKASHI_ISO_APP — inspect_all/run_all 의 --intel · --app 이 넘긴다. 사본을 스스로 다시 띄우는 공구(hotfix_lab)도
+    #   --app 없이 iso.py start 를 부르므로, 이 값이 없으면 그 사본이 build/ 의 애플 실리콘판으로 바뀌어 버린다.
+    pick = a.app or os.environ.get("AKASHI_ISO_APP") or ""
+    src_app = Path(pick).resolve() if pick else paths.find_build_app("x86_64" if a.intel else "arm64")
     if not src_app or not paths.is_our_app(src_app):
-        print("띄울 앱이 없습니다. mac/chernobyl 에서 ./build.sh 로 빌드하거나 --app 으로 번들을 주십시오.")
+        print("띄울 앱이 없습니다. mac/chernobyl 에서 %s 로 빌드하거나 --app 으로 번들을 주십시오."
+              % ("./build-x86_64.sh" if a.intel else "./build.sh"))
         return 2
+    edition = arch.edition(src_app)
+    if edition == "x86_64" and not arch.rosetta_ok():
+        print("인텔판(x86_64 전용)인데 이 맥에 로제타가 없습니다 — 띄우지 않습니다(softwareupdate --install-rosetta 는 사람이)")
+        return 2
+    if a.wait is None:
+        # ★ 로제타는 처음 띄우는 x86_64 파일(QtWebEngineCore 수백 MB)을 미리 번역한다 — 첫 화면이 45초를 넘길 수 있다
+        a.wait = 180.0 if (edition == "x86_64" and arch.host_is_arm64()) else 45.0
 
     bd = base_dir(port)
     home = Path(a.home).resolve() if a.home else bd / "home"
@@ -198,10 +215,11 @@ def cmd_start(a) -> int:
     time.sleep(0.5)
     st = {"pid": p.pid, "port": port, "app": str(app), "source": str(src_app), "exe": str(exe), "home": str(home),
           "log": str(log), "seeded": seeded, "started_at": proc.started_at(p.pid),
-          "version": paths.version_of(app), "hotfix_base": a.hotfix_base or ""}
+          "version": paths.version_of(app), "hotfix_base": a.hotfix_base or "", "arch": edition}
     state_path(port).write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
-    print("띄움 — PID %d · 포트 %d · %s%s · %s" % (p.pid, port, paths.short(src_app),
-          " (복제본)" if app != src_app else "", st["version"]))
+    print("띄움 — PID %d · 포트 %d · %s%s · %s%s" % (p.pid, port, paths.short(src_app),
+          " (복제본)" if app != src_app else "", st["version"],
+          (" · 인텔판(로제타)" if arch.host_is_arm64() else " · 인텔판") if edition == "x86_64" else ""))
     try:
         wait_for_page(port, timeout=a.wait)
     except CdpError as e:
@@ -263,7 +281,7 @@ def cmd_status(a) -> int:
         return 1
     on = running(st)
     print("포트 %d — %s" % (a.port, "떠 있음" if on else "꺼짐"))
-    for k in ("pid", "version", "app", "home", "log", "seeded", "hotfix_base"):
+    for k in ("pid", "version", "arch", "app", "home", "log", "seeded", "hotfix_base"):
         v = st.get(k)
         if k in ("app", "home", "log"):
             v = paths.short(v)
@@ -287,7 +305,9 @@ def cmd_log(a) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="한이시키 격리 사본 띄우기·끄기")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("AKASHI_PORT", 9334)))
+    # ★ 기본 포트는 맨 끝에 정한다 — AKASHI_PORT 가 있으면 그것, 없으면 --intel 이면 9354 · 아니면 9334(예전 그대로)
+    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--intel", action="store_true", help="인텔판(build-x86_64/ 의 앱) — 기본 포트 %d" % INTEL_PORT)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start", help="띄운다")
     s.add_argument("--app", help="띄울 .app (기본: mac/chernobyl/build 의 앱)")
@@ -296,7 +316,7 @@ def main() -> int:
     s.add_argument("--first-run", action="store_true", help="빈 설정 그대로(첫 실행 안내창이 뜬다) — 기본은 임시 디스크만 정해 둔다")
     s.add_argument("--hotfix-base", help="고침 꾸러미를 받을 주소(HANISHIKI_HOTFIX_BASE)")
     s.add_argument("--env", action="append", metavar="K=V", help="더 줄 환경 변수")
-    s.add_argument("--wait", type=float, default=45, help="화면을 기다릴 초")
+    s.add_argument("--wait", type=float, default=None, help="화면을 기다릴 초(기본 45 · 로제타로 띄우는 인텔판은 180)")
     s.add_argument("--settle", type=float, default=3, help="준비된 뒤 더 기다릴 초(글꼴·첫 배치)")
     s.add_argument("--selfrepair-wait", type=float, default=150, help="앱의 자가 진단(봉인 복구 포함)을 기다릴 초 — 0 이면 안 기다림")
     s.add_argument("--in-place", action="store_true", help="복제하지 않고 빌드본 그 자리에서 띄운다(앱이 빌드본을 고칠 수 있음)")
@@ -308,9 +328,14 @@ def main() -> int:
     g = sub.add_parser("log", help="앱 기록")
     g.add_argument("-n", type=int, default=60)
     g.add_argument("--grep")
-    for p in (s, t, g):
+    st_ = sub.choices["status"]
+    for p in (s, t, g, st_):
         p.add_argument("--port", type=int, default=argparse.SUPPRESS)
+        p.add_argument("--intel", action="store_true", default=argparse.SUPPRESS,
+                       help="인텔판 — 빌드는 build-x86_64/, 기본 포트 %d" % INTEL_PORT)
     a = ap.parse_args()
+    if a.port is None:
+        a.port = int(os.environ.get("AKASHI_PORT") or (INTEL_PORT if a.intel else DEFAULT_PORT))
     return {"start": cmd_start, "stop": cmd_stop, "status": cmd_status, "log": cmd_log}[a.cmd](a)
 
 
