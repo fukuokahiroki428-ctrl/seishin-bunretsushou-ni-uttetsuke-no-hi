@@ -371,6 +371,9 @@ class _Transaction:
                 if od.status_code == 200:
                     return soup, od.text, od_url.rsplit("/", 1)[-1]
                 raise RuntimeError(f"/i/jf/ 의 ondemand.s 를 못 받았습니다 (HTTP {od.status_code})")
+            # x-web 도 아니고 ondemand.s 지도도 없다(404 · 빈 화면 · 막힘) — x-web 찾기로 넘기면 '스크립트 없음' 이라는
+            #   엉뚱한 까닭이 남는다. 까닭은 데몬의 ready 줄(tid_reason)로 C++ 기록·자가 수리 판단까지 가므로 진짜 원인을 적는다.
+            raise RuntimeError(f"/i/jf/ 에 서명 재료(ondemand.s 지도)가 없습니다 (HTTP {resp.status_code})")
         # ★ 곧 깨질 진리: /i/jf/ 마저 x-web 이 된 날 — 입구 스크립트의 정적 import 를 따라가 서명 청크를 찾는다(r57 P12).
         #   서명 틀(loading-x-anim svg)은 이 x-web 화면에 그대로 있어 _fixed_ct_class 가 쓴다.
         chunk_url, chunk_text = await find_xweb_signing_script(jf, html, jf_headers)
