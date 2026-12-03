@@ -1735,20 +1735,31 @@ QString maskSecret(const QString &value, const QString &who)
 //   애플 실리콘판에는 이 코드가 없다(동작 그대로).
 static QString pipConstraintUrl()
 {
-    static const QString url = []() -> QString {
+    // ★ 경로 · 주소만 한 번 정하고, 파일은 부를 때마다 있는지 본다(검토 L5).
+    //   주소를 통째로 묶어 두면 앱이 켜진 사이 파일이 지워졌을 때(데이터 폴더 정리 · 복원) 모든 pip 가
+    //   'Could not open requirements file' 로 끝까지 실패한다. 없으면 다시 쓰고, 그것도 안 되면 빈 값(제약 없이).
+    static const QString path = []() -> QString {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        if (dir.isEmpty() || !QDir().mkpath(dir)) return QString();
-        const QString path = dir + QStringLiteral("/pip_constraints_x86_64.txt");
-        static const QByteArray body =
-            "# Hanishiki (Intel/x86_64) - app-written; rewritten on start\n"
-            "# cryptography 49+ ships no macOS x86_64 wheel\n"
-            "cryptography<49\n";
-        QFile f(path);
-        const bool same = f.open(QIODevice::ReadOnly) && f.readAll() == body;
-        f.close();
-        if (!same && !writeFileAtomic(path, body)) return QString();
-        return QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+        return dir.isEmpty() ? QString() : dir + QStringLiteral("/pip_constraints_x86_64.txt");
     }();
+    if (path.isEmpty()) return QString();
+    static const QString url = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+    static const QByteArray body =
+        "# Hanishiki (Intel/x86_64) - app-written; rewritten on start\n"
+        "# cryptography 49+ ships no macOS x86_64 wheel\n"
+        "cryptography<49\n";
+    static QMutex mu;                  // 여러 뒷일 스레드가 동시에 부를 수 있다
+    static bool checked = false;       // 내용 비교는 처음 한 번만(그 뒤로는 있는지만)
+    QMutexLocker lk(&mu);
+    if (checked && QFileInfo::exists(path)) return url;
+    QFile f(path);
+    const bool same = f.open(QIODevice::ReadOnly) && f.readAll() == body;
+    f.close();
+    if (!same && !writeFileAtomic(path, body)) {
+        qWarning().noquote() << "[pip] 제약 파일을 쓰지 못함 — 제약 없이 진행";
+        return QString();
+    }
+    checked = true;
     return url;
 }
 #endif

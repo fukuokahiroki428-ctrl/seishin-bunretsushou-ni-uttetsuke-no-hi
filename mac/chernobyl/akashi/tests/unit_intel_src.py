@@ -44,18 +44,48 @@ def constraint_body() -> str:
 
 
 def guarded(src: str, needle: str, guard: str) -> bool:
-    """needle 이 나오는 자리마다 바로 바깥 #if 가 guard 를 담는가(간단한 전처리 깊이 추적)."""
+    """needle 이 나오는 자리마다 바깥 #if 갈래 중 하나가 guard 를 '참' 으로 담는가(간단한 전처리 깊이 추적).
+
+    ★ #else 로 넘어가면 그 칸은 뒤집힌 조건이다(검토 L6) — 예전엔 #else 쪽(=애플 실리콘)으로 옮겨져도 통과했다.
+      #elif 는 그 줄의 조건으로 바꾼다(#elif defined(__x86_64__) 는 인텔 갈래). !defined · #ifndef 는 참이 아니다.
+    """
+    def positive(frame: str) -> bool:
+        if frame.startswith("!#ifndef"):          # #ifndef X … #else = X 일 때
+            return guard in frame
+        if frame.startswith("!"):
+            return False
+        if frame.startswith("#ifndef"):
+            return False
+        return guard in frame and not re.search(r"!\s*defined\s*\(?\s*" + re.escape(guard), frame)
+
     stack: list[str] = []
     for line in src.splitlines():
         s = line.strip()
         if s.startswith("#if"):
             stack.append(s)
+        elif s.startswith("#elif") and stack:
+            stack[-1] = s
+        elif s.startswith("#else") and stack:
+            stack[-1] = "!" + stack[-1]
         elif s.startswith("#endif") and stack:
             stack.pop()
         elif needle in line and not s.startswith("//"):
-            if not any(guard in g for g in stack):
+            if not any(positive(g) for g in stack):
                 return False
     return True
+
+
+def self_test_guarded() -> None:
+    """guarded() 자체 — #else · #elif · !defined 를 가리는가."""
+    g = "__x86_64__"
+    check(guarded("#if defined(__x86_64__)\nX\n#endif\n", "X", g), "guarded: #if 안은 통과")
+    check(not guarded("#if defined(__x86_64__)\n#else\nX\n#endif\n", "X", g), "guarded: #else 쪽은 실패")
+    check(guarded("#if defined(__arm64__)\n#elif defined(__x86_64__)\nX\n#endif\n", "X", g), "guarded: #elif x86_64 는 통과")
+    check(not guarded("#if !defined(__x86_64__)\nX\n#endif\n", "X", g), "guarded: !defined 는 실패")
+    check(not guarded("#ifndef __x86_64__\nX\n#endif\n", "X", g), "guarded: #ifndef 는 실패")
+    check(guarded("#if defined(Q_OS_MACOS) && defined(__x86_64__)\n#if 1\nX\n#endif\n#endif\n", "X", g), "guarded: 겹친 #if 바깥도 본다")
+    check(not guarded("X\n", "X", g), "guarded: 가드 없음은 실패")
+    check(guarded("#ifndef __x86_64__\n#else\nX\n#endif\n", "X", g), "guarded: #ifndef … #else 는 통과")
 
 
 def main() -> int:
@@ -119,11 +149,16 @@ def main() -> int:
     check(r.returncode == 0 and "Ignoring" in (r.stdout + r.stderr), "맞지 않는 표지 줄은 무시로 지나간다(교체 · 복구의 고정본 설치)")
 
     print("③ 소스 모양(x86_64 에서만)")
+    self_test_guarded()
     mw = (CHERNOBYL / "src/core/MainWindow.cpp").read_text(encoding="utf-8")
     check("objc_msgSend_stret" in mw and guarded(mw, "objc_msgSend_stret)", "__x86_64__"), "MainWindow: objc_msgSend_stret 은 #if defined(__x86_64__) 안")
     cm = (CHERNOBYL / "src/core/Common.cpp").read_text(encoding="utf-8")
     check(guarded(cm, '"PIP_CONSTRAINT"', "__x86_64__"), "Common: PIP_CONSTRAINT 는 x86_64 에서만")
     check(guarded(cm, "static QString pipConstraintUrl()", "__x86_64__"), "Common: pipConstraintUrl 은 x86_64 에서만")
+    mn = (CHERNOBYL / "src/main.cpp").read_text(encoding="utf-8")
+    check("--software-render" in mn and guarded(mn, "--software-render", "__x86_64__"),
+          "main: GPU 없이 그리기 스위치는 x86_64 에서만(애플 실리콘판 그대로)")
+    check('qputenv("HANISHIKI_SOFTWARE_RENDER"' not in mn, "main: 자식에게 표시 변수를 새로 걸지 않는다")
 
     print("통과" if not fails else "실패 %d" % len(fails))
     return 1 if fails else 0

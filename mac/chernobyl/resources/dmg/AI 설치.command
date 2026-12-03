@@ -175,10 +175,19 @@ SRV="$LLM_DIR/llama-server"
 #   macOS 에서 'Bad CPU type' 으로 멈춘다(앱은 애플 실리콘 전용). 이미 깔린 엔진이 Intel 전용이면 arm64 판으로 바꾼다(검토 r54).
 #   lipo 는 개발자 도구의 껍데기라 도구 없는 맥에서 설치 창을 띄운다 — /usr/bin/file 로 본다.
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then PAT="macos-arm64"; else PAT="macos-x64"; fi
-srv_ok() { [ -x "$SRV" ] && { [ "$PAT" != "macos-arm64" ] || /usr/bin/file -b "$SRV" 2>/dev/null | grep -Eqw 'arm64e?'; }; }
+# ★ 인텔 맥(macos-x64)에서도 arch 를 본다(검토 L1) — 애플 실리콘 맥의 데이터 폴더를 '데이터 백업·복원' 으로 옮겨 오면
+#   llm/ 의 arm64 전용 엔진이 따라와 '이미 설치됨' 으로 넘어가고, 앱에서 'Bad CPU type' 으로 뜨지 않는다.
+srv_ok() {
+    [ -x "$SRV" ] || return 1
+    if [ "$PAT" = "macos-arm64" ]; then /usr/bin/file -b "$SRV" 2>/dev/null | grep -Eqw 'arm64e?'
+    else /usr/bin/file -b "$SRV" 2>/dev/null | grep -qw 'x86_64'; fi
+}
 if ! srv_ok; then
     echo ""
-    [ -x "$SRV" ] && echo "   설치된 엔진이 Intel 전용이라 arm64 판으로 바꿉니다"
+    if [ -x "$SRV" ]; then
+        if [ "$PAT" = "macos-arm64" ]; then echo "   설치된 엔진이 Intel 전용이라 arm64 판으로 바꿉니다"
+        else echo "   설치된 엔진이 애플 실리콘 전용이라 Intel 판으로 바꿉니다"; fi
+    fi
     echo "▶ 추론 엔진(llama-server) 설치 중..."
     # ★ 1순위 = 우리 엔진 보관본(ai-engines-v1). 모델과 같은 원칙이다.
     #   원 배포처(ggml-org)가 사라지거나 자산 이름 규칙이 바뀌어도 설치가 되게
