@@ -497,12 +497,16 @@ if(APPLE)
 
     # ★ requirements.txt 번들 — Python 업그레이드 시 이 파일을 읽어 패키지를 다시 깐다.
     #   없으면 코드 안 최소 목록으로 폴백하지만 버전 고정이 사라지므로 반드시 넣는다.
+    # ★ 인텔판(HANISHIKI_PYTHON_ARCH=x86_64)은 bundle_python.sh 가 cryptography 를 48.0.1 로 고친 사본을 이미 써 두었다 —
+    #   여기서 공용 파일로 덮으면 앱이 50.0.1(인텔 wheel 없음)을 고정판으로 읽는다. 애플 실리콘판(기본 arm64 · 그 밖의 값)은 예전 그대로 복사한다.
+    if(NOT HANISHIKI_PYTHON_ARCH STREQUAL "x86_64")
     add_custom_command(TARGET Hanishiki POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/../../requirements.txt"
             "$<TARGET_BUNDLE_DIR:Hanishiki>/Contents/Resources/requirements.txt"
         COMMENT "Bundling requirements.txt"
     )
+    endif()
 
     # ★ 보관함 질의응답 스크립트 — 색인/질문/디스코드 부품.
     #   저장소에만 있으면 배포본 사용자는 쓸 수 없다.

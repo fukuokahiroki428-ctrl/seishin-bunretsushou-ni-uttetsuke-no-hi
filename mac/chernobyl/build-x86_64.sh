@@ -22,10 +22,15 @@
 # ═══════════════════════════════════════════════════════════════════════════
 set -e
 cd "$(dirname "$0")"
+# ★ cd 뒤에는 $(dirname "$0") 를 다시 쓰지 않는다 — 저장소 뿌리에서 'bash mac/chernobyl/build-x86_64.sh' 로 부르면
+#   상대 경로가 mac/chernobyl/mac/chernobyl/... 로 어긋난다(검토 A5). 이 폴더의 절대 경로를 한 번 잡아 둔다.
+HERE="$(pwd)"
 
 BDIR="build-x86_64"
 QT_X86="${QT_X86_DIR:-$HOME/Qt/6.11.3/macos}"
 ASSETS="${ASSETS_X86_DIR:-$PWD/assets-x86_64}"
+# ★ 절대 경로로 — CMake 캐시 · bundle_python.sh(빌드 폴더에서 돈다)에 넘기므로 상대 경로면 다른 자리를 본다
+[ -d "$ASSETS" ] && ASSETS="$(cd "$ASSETS" && pwd)"
 MINOS_MAX="13.0"
 QXLSX_SRC="${QXLSX_SRC:-$PWD/build/_deps/qxlsx-src}"
 
@@ -75,6 +80,9 @@ echo "  ✓ Qt $(basename "$(dirname "$QT_X86")") · 부품 · 파이썬 · QXls
 # sync_resources.sh(아래 · CMake 의 항상 도는 타겟)가 인텔 부품을 '소스' 로 보게 한다
 export HANISHIKI_BIN_TOOLS_DIR="$ASSETS/tools"
 export HANISHIKI_CHROMIUM_APP="$ASSETS/chromium/Chromium.app"
+# ★ bundle_python.sh(CMake POST_BUILD — cmake --build 의 환경을 물려받는다)도 위에서 확인한 바로 그 tarball 을 쓰게 한다.
+#   안 넘기면 ASSETS_X86_DIR 를 바꿨을 때 늘 assets-x86_64/ 를 봐서, 확인은 지나고 빌드 끝에 멈추거나 다른 tarball 이 들어간다(검토 A3).
+export HANISHIKI_PYTHON_TARBALL="$ASSETS/python_standalone/cpython-3.14-x86_64-apple-darwin.tar.gz"
 
 echo "=== CMake 구성 ($BDIR · x86_64 · macOS $MINOS_MAX) ==="
 # ★ CMAKE_IGNORE_PREFIX_PATH — Homebrew 의 Qt(arm64 · minos 26)가 하나라도 섞이면 링크가 깨지거나 Ventura 에서 안 뜬다.
@@ -140,7 +148,7 @@ if [ -f "$PROC" ]; then
   done < <(otool -L "$PROC" 2>/dev/null | awk 'NR>1{print $1}' | grep "@executable_path")
   [ -n "$ARGS" ] && eval install_name_tool $ARGS "\"$PROC\"" 2>/dev/null
 fi
-bash "$(dirname "$0")/fix_webengine_helper.sh" "$APPDIR" || true
+bash "$HERE/fix_webengine_helper.sh" "$APPDIR" || true
 
 # ★ ~/Qt/... 를 가리키는 rpath 지우기 — CMake 는 빌드 트리 실행 파일에 Qt 의 lib 폴더(절대 경로)를 rpath 로 박는다.
 #   Homebrew Qt 면 /opt/homebrew/lib 이지만 공식 Qt 는 '이 사용자의 홈' 아래라, 그대로 두면 (1) 공개 DMG 에 사용자 이름이
@@ -174,7 +182,7 @@ done < <(find "$APPDIR" -type l ! -exec test -e {} \; -print 2>/dev/null)
 [ "$BROKEN" -gt 0 ] && echo "=== 끊어진 심볼릭 링크 $BROKEN 개 정리함 ==="
 
 echo "=== 자원 동기화(소스 → 번들 · 인텔 부품) ==="
-bash "$(dirname "$0")/sync_resources.sh" "$APPDIR"
+bash "$HERE/sync_resources.sh" "$APPDIR"
 
 # ★ perl 은 넣지 않는다(위 머리 주석). 혹시 남아 있으면(번들을 옮겨 쓴 경우) 뺀다 — arm64 · minos 27.2 라 게이트에 걸린다.
 if [ -d "$APPDIR/Contents/Resources/tools/perl" ]; then
@@ -204,7 +212,7 @@ fi
 
 # ★ 정적 게이트 — 서명 전에. 하나라도 걸리면 빌드를 세운다(진짜 인텔 맥 · Ventura 에서 그 기능이 멈출 파일이다).
 FLOOR_FILE="$BDIR/.arch_gate_floor"
-ARCH_GATE_FLOOR_OUT="$FLOOR_FILE" bash "$(dirname "$0")/arch_gate.sh" "$APPDIR" x86_64 "$MINOS_MAX"
+ARCH_GATE_FLOOR_OUT="$FLOOR_FILE" bash "$HERE/arch_gate.sh" "$APPDIR" x86_64 "$MINOS_MAX"
 FLOOR="$(cat "$FLOOR_FILE" 2>/dev/null || true)"; rm -f "$FLOOR_FILE"
 
 # ★ LSMinimumSystemVersion — 번들 전체(x86_64 슬라이스)에서 실측한 가장 높은 minos. 게이트를 지났으니 13.0 이하다.
@@ -229,8 +237,8 @@ if [ -n "$DISPLAY_NAME" ] && [ "$(basename "$APPDIR" .app)" != "$DISPLAY_NAME" ]
 fi
 
 # 판 번호(CFBundleVersion) — build.sh 와 같은 셈(다음 맥 릴리스 번호). 인텔판은 같은 릴리스에 함께 올라가므로 같은 번호다.
-VER="$(tr -d '[:space:]' < "$(dirname "$0")/../../VERSION")"
-LAST_R="$(git -C "$(dirname "$0")" tag -l "mac-${VER}-r*" 2>/dev/null | sed -nE 's/^mac-.*-r([0-9]+)$/\1/p' | sort -n | tail -1)"
+VER="$(tr -d '[:space:]' < "$HERE/../../VERSION")"
+LAST_R="$(git -C "$HERE" tag -l "mac-${VER}-r*" 2>/dev/null | sed -nE 's/^mac-.*-r([0-9]+)$/\1/p' | sort -n | tail -1)"
 if [ -n "$LAST_R" ]; then
     BUNDLE_VER="$(echo "$VER" | cut -d. -f1-2).$((LAST_R + 1))"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUNDLE_VER}" "$APPDIR/Contents/Info.plist"
@@ -238,9 +246,10 @@ if [ -n "$LAST_R" ]; then
 fi
 
 echo "=== Codesign (inside-out + --deep --strict verify) ==="
-bash "$(dirname "$0")/codesign_app.sh" "$APPDIR"
+bash "$HERE/codesign_app.sh" "$APPDIR"
 
 echo "=== Done! (인텔판) ==="
 echo "  실행 파일: $(lipo -archs "$APPDIR/Contents/MacOS/$EXE_NAME" 2>/dev/null) · 최소 macOS $FLOOR"
 echo "  ⚠ 이 맥의 ~/Applications 에 설치하지 마십시오(사용자의 애플 실리콘 앱을 덮습니다) — 시험은 akashi/iso.py 격리 사본으로."
 echo "  DMG: ./make_dmg.sh \"$APPDIR\""
+echo "  릴리스에 함께 올리려면: python3 akashi/release.py --notes <알림> --intel (주지 않으면 애플 실리콘판만)"

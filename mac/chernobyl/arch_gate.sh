@@ -12,7 +12,7 @@
 #    돌려 보면, 번들 안에 arm64 전용 자식 실행 파일이 섞여 있어도 그것은 네이티브로 떠서 '잘 된다' 로 보인다.
 #    진짜 인텔 맥에서는 그 기능만 'Bad CPU type' 으로 멈춘다. minos 도 같다 — 이 맥(macOS 27)에서는 minos 14~26 파일도
 #    잘 돌지만 Ventura(13)에서는 dyld 가 거부한다. 그래서 파일 머리만 읽어 전부 확인한다.
-#  ★ 고르는 파일은 build.sh 의 arm64 게이트와 같다(실행 권한 · .dylib · .so · 프레임워크 본체 — Qt 본체는 0644 · 확장자 없음).
+#  ★ 고르는 파일은 파일 머리(Mach-O magic)로 정한다 — 이름 · 권한과 상관없이 번들 안 Mach-O 전부(아래 macho_files).
 #  ★ 빌드하는 맥의 경로(/opt/homebrew · /usr/local · 이 사용자의 홈)를 가리키는 의존 · rpath 도 실패로 본다 — 받는 맥에는
 #    없는 자리이고(Homebrew 가 없으면 앱이 안 뜸), 홈 경로는 공개 DMG 에 사용자 이름을 남긴다. 공식 Qt 를 ~/Qt 에서 쓰는
 #    인텔판은 CMake 가 실행 파일에 ~/Qt/.../lib rpath 를 박는다 — build-x86_64.sh 가 지우고, 여기서 남았는지 본다.
@@ -52,6 +52,32 @@ minos_of() {
         v && /^ *version /{print $2; exit}'
 }
 
+# ★ 볼 파일 고르기 — 이름 · 권한이 아니라 파일 머리(magic)로(검토 A4 · doctor.py r54 와 같은 까닭).
+#   이름으로 고르면 0644 · 확장자 없는 Mach-O(-bundle 등)가 빠져 '모든 Mach-O' 를 본다는 말이 거짓이 된다.
+#   파일마다 head · xxd 를 띄우면 파이썬 환경(수만 개)에서 몇 분이 걸려, 파이썬 한 번으로 머리 4바이트를 읽는다.
+#   파이썬이 없으면(이 게이트는 CLT 의 vtool 을 쓰므로 보통 있다) 예전 이름 기준에 .bundle · .node 를 더해 고른다.
+macho_files() {
+    if command -v python3 >/dev/null 2>&1 && python3 -I -B -c 'pass' >/dev/null 2>&1; then
+        find "$APP/Contents" -type f -print0 | python3 -I -B -c '
+import sys
+M = {bytes.fromhex(h) for h in ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
+out = sys.stdout.buffer
+for p in sys.stdin.buffer.read().split(b"\0"):
+    if not p:
+        continue
+    try:
+        with open(p, "rb") as fh:
+            if fh.read(4) in M:
+                out.write(p + b"\0")
+    except OSError:
+        pass
+'
+    else
+        find "$APP/Contents" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.bundle' -o -name '*.node' \
+                -o \( -path '*.framework/Versions/*' ! -path '*.framework/Versions/*/*/*' \) \) -print0
+    fi
+}
+
 HOME_REAL="$(cd ~ 2>/dev/null && pwd -P)"
 NMACHO=0; NOARCH=0; OVER=0; BADPATH=0; NOVER=0; FLOOR=""
 echo "=== 정적 게이트: 모든 실행 파일이 $ARCH 를 품고 minos ≤ $MAXV 인지 ($(basename "$APP")) ==="
@@ -66,6 +92,9 @@ while IFS= read -r -d '' f; do
     esac
     v="$(minos_of "$f")"
     if [ -z "$v" ]; then
+        # ★ 판 표시(LC_BUILD_VERSION · LC_VERSION_MIN_MACOSX)가 없는 Mach-O 는 dyld 가 판으로 거부하지 않는다 — 실패로 보지 않고
+        #   이름만 알린다(무엇이 셈에서 빠졌는지 보이게).
+        echo "  ⚠ $rel: 판 표시 없음(minos 를 읽지 못함)"
         NOVER=$((NOVER + 1))
     else
         if [ -z "$FLOOR" ] || ver_gt "$v" "$FLOOR"; then FLOOR="$v"; fi
@@ -80,8 +109,7 @@ while IFS= read -r -d '' f; do
     if [ -n "$bad" ]; then
         echo "  ✗ $rel: 빌드 맥의 경로를 가리킴 — $bad"; BADPATH=$((BADPATH + 1))
     fi
-done < <(find "$APP/Contents" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \
-                -o \( -path '*.framework/Versions/*' ! -path '*.framework/Versions/*/*/*' \) \) -print0)
+done < <(macho_files)
 
 [ -n "${ARCH_GATE_FLOOR_OUT:-}" ] && printf '%s\n' "$FLOOR" > "$ARCH_GATE_FLOOR_OUT"
 _nv=""; [ "$NOVER" -gt 0 ] && _nv=" · 판 표시 없음 ${NOVER}개"

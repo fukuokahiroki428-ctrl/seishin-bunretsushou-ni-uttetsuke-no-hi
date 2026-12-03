@@ -37,6 +37,31 @@ case "$PY_ARCH" in
         ;;
 esac
 
+# ★ 인텔판 requirements — cryptography 49 부터 macOS x86_64 wheel 이 없어 인텔판만 48.0.1 로 묶어야 한다.
+#   공용 requirements.txt 에 표지(; platform_machine ...) 줄을 넣으면 윈도우 앱의 고정판 읽기(SelfRepair)와
+#   애플 실리콘 앱의 꾸러미 목록이 표지 글자까지 판으로 읽어 동작이 바뀐다(검토 A1·A2) — 그래서 공용 파일은 그대로 두고,
+#   인텔판 번들에만 고친 사본을 Resources/requirements.txt 로 쓴다. 앱(런타임)도 이 사본의 48.0.1 을 읽는다.
+#   CMake 는 인텔판일 때 공용 파일을 Resources 에 덮어 넣지 않는다. 이미 깔린 번들(아래 표지 확인으로 일찍 끝나는 길)에서도
+#   사본은 늘 새로 쓴다.
+if [ "$PY_ARCH" = "x86_64" ]; then
+    REQ_SRC="$(cd "$SCRIPT_DIR/../../.." && pwd)/requirements.txt"
+    if [ ! -f "$REQ_SRC" ]; then
+        # ★ 인텔판은 고정 없이 깔지 않는다 — 고정이 없으면 cryptography 50(소스 빌드) · macOS 14+ wheel 이 들어온다(검토 A7)
+        echo "[bundle_python] ❌ requirements.txt 가 없습니다: $REQ_SRC (인텔판은 고정 설치만 합니다)"
+        exit 1
+    fi
+    INTEL_REQ="$RESOURCES/requirements.txt"
+    mkdir -p "$RESOURCES"
+    sed -E 's/^cryptography==[^;[:space:]]+/cryptography==48.0.1/' "$REQ_SRC" > "$INTEL_REQ.tmp"
+    if ! grep -qx 'cryptography==48.0.1' "$INTEL_REQ.tmp"; then
+        rm -f "$INTEL_REQ.tmp"
+        echo "[bundle_python] ❌ requirements.txt 에서 'cryptography==<판>' 줄을 찾지 못했습니다 — 인텔판 사본을 못 만듭니다"
+        exit 1
+    fi
+    mv -f "$INTEL_REQ.tmp" "$INTEL_REQ"
+    echo "[bundle_python] 인텔판 requirements 사본(cryptography==48.0.1): $INTEL_REQ"
+fi
+
 # Check if already bundled and working
 if [ -f "$MARKER" ] && [ "$PY_ARCH" = "x86_64" ] \
    && ! lipo -archs "$PYTHON_DIR/bin/python3" 2>/dev/null | grep -qw x86_64; then
@@ -92,8 +117,8 @@ REQ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/requirements.txt"
 if [ -f "$REQ" ]; then
     echo "[bundle_python] requirements.txt 로 고정 설치: $REQ"
     if [ "$PY_ARCH" = "x86_64" ]; then
-        # ★ 인텔판 — x86_64 파이썬을 로제타 아래에서 돌려 pip 이 x86_64 wheel 을 고르게 한다(requirements 의
-        #   platform_machine == "x86_64" 표지도 이때 맞는다 → cryptography 48.0.1).
+        # ★ 인텔판 — x86_64 파이썬을 로제타 아래에서 돌려 pip 이 x86_64 wheel 을 고르게 한다.
+        #   requirements 는 위에서 만든 인텔판 사본($INTEL_REQ — cryptography 48.0.1)이다.
         #   ★ 그런데 pip 은 wheel 의 macOS 하한을 '빌드하는 맥' 의 판(27)으로 견준다 — 그대로 두면 macosx_14_0_x86_64 같은
         #     wheel 을 골라 Ventura(13) 에서 import 가 'built for macOS 14' 로 죽는다. pip 에는 --target 없이 이 판을 바꾸는
         #     옵션이 없어서, 이 한 번의 pip 실행에서만 platform.mac_ver() 가 13.0 · x86_64 를 돌려주게 한다.
@@ -106,11 +131,16 @@ _mv = platform.mac_ver
 platform.mac_ver = lambda *a, **k: ("13.0", _mv()[1], "x86_64")
 sys.argv = ["pip"] + sys.argv[1:]
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
-' install --quiet --no-cache-dir -r "$REQ" 2>&1 | tail -5
+' install --quiet --no-cache-dir -r "$INTEL_REQ" 2>&1 | tail -5
     else
     "$BUNDLED_PY" -m pip install --quiet --no-cache-dir -r "$REQ" 2>&1 | tail -5
     fi
 else
+    # ★ 인텔판은 여기 오지 않는다(위에서 이미 멈춘다) — 혹시 오더라도 심 · 고정 없는 pip 을 x86_64 에서 돌리지 않는다(검토 A7)
+    if [ "$PY_ARCH" = "x86_64" ]; then
+        echo "[bundle_python] ❌ 인텔판은 requirements.txt 없이 깔지 않습니다"
+        exit 1
+    fi
     echo "[bundle_python] ⚠ requirements.txt 없음 — 버전 미고정으로 설치(재현성 없음)"
     "$BUNDLED_PY" -m pip install --quiet --no-cache-dir twikit httpx atproto openpyxl Pillow browser_cookie3 yt-dlp 2>&1 | tail -5
 fi

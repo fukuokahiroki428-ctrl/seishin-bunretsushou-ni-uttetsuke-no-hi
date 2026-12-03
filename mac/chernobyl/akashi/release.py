@@ -6,7 +6,7 @@
     python3 akashi/release.py --notes notes.md             # 한 단계씩 묻고
     python3 akashi/release.py --notes notes.md --skip-dmg  # 이미 만든 build/*.dmg 로
     python3 akashi/release.py --notes notes.md --resume    # 태그까지 나간 뒤 끊긴 판을 잇는다(태그가 HEAD 일 때만)
-    python3 akashi/release.py --notes notes.md --no-intel  # 인텔판(build-x86_64/)이 있어도 애플 실리콘판만
+    python3 akashi/release.py --notes notes.md --intel     # 인텔판(build-x86_64/)도 같은 릴리스에 함께
 
 ★ 규칙(지금까지의 판과 같게)
   태그는 mac-<판>-r<번호> — 번호는 그 판의 가장 큰 r 번호 + 1 을 스스로 셈한다. 'v' 로 시작하는 태그는
@@ -18,9 +18,10 @@
   mac/chernobyl 에 커밋 안 한 변경이 없는지 · 가지가 올라가 있는지(아니면 올릴지 묻는다) ·
   빌드본 서명 · 빌드본 화면(html)이 소스와 같은지(자원만 바꾼 빌드가 옛것을 남긴 일이 있었다).
 ★ 인텔판(x86_64 · macOS 13 — build-x86_64.sh)
-  build-x86_64/ 에 인텔판 빌드본이 있으면 같은 릴리스에 Hanishiki-<판>-intel.dmg 를 함께 올린다(사용자 결정: 앱은 따로,
+  --intel 을 주면 build-x86_64/ 의 인텔판 빌드본으로 같은 릴리스에 Hanishiki-<판>-intel.dmg 를 함께 올린다(사용자 결정: 앱은 따로,
   판은 같이). 인텔판도 애플 실리콘판과 같은 확인(서명 · 판 번호 · 화면)을 받고, 실행 파일이 x86_64 · 최소 macOS ≤ 13.0 인지
-  본다. 알림 글 끝에 인텔판 안내(--intel-notes 로 바꿀 수 있다)와 인텔판 '빌드에 쓴 것' 이 붙는다. 없으면 예전과 똑같다.
+  본다. 알림 글 끝에 인텔판 안내(--intel-notes 로 바꿀 수 있다)와 인텔판 '빌드에 쓴 것' 이 붙는다. --intel 이 없으면 예전과 똑같다
+  (★ 검토 A6 — 기본으로 끼우면 지난 판에서 남은 인텔 빌드본의 옛 판 번호가 애플 실리콘판 릴리스를 막았다. 그래서 고르는 쪽으로).
 """
 from __future__ import annotations
 
@@ -138,7 +139,7 @@ def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
     """인텔판 빌드본 확인 — 애플 실리콘판과 같은 것 + 아키텍처 · 최소 macOS."""
     p = []
     if check_bv and str(info.get("CFBundleVersion") or "") != want_bv:
-        p.append("인텔판 판 번호 %s 가 낼 판(%s)과 다릅니다 — ./build-x86_64.sh 로 다시 빌드하십시오"
+        p.append("인텔판 판 번호 %s 가 낼 판(%s)과 다릅니다 — ./build-x86_64.sh 로 다시 빌드하십시오(애플 실리콘판만 내려면 --intel 없이)"
                  % (info.get("CFBundleVersion") or "?", want_bv))
     if (INTEL_DIR / ".build.lock").exists():
         p.append("인텔판 빌드가 아직 도는 중입니다(build-x86_64/.build.lock)")
@@ -199,7 +200,7 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true", help="묻지 않는다 — 사용자가 이미 허락한 때만")
     ap.add_argument("--resume", action="store_true",
                     help="태그까지 나간 뒤 끊긴 판을 잇는다 — 태그가 지금 HEAD 를 가리킬 때만 · 이미 만든 DMG 를 쓴다")
-    ap.add_argument("--no-intel", action="store_true", help="build-x86_64/ 에 인텔판이 있어도 올리지 않는다")
+    ap.add_argument("--intel", action="store_true", help="build-x86_64/ 의 인텔판도 같은 릴리스에 올린다(없으면 애플 실리콘판만)")
     ap.add_argument("--intel-notes", help="알림 글에 붙일 인텔판 안내(마크다운 파일 — 없으면 기본 안내 한 단락)")
     a = ap.parse_args()
 
@@ -260,8 +261,12 @@ def main() -> int:
     src_html, app_html = CH / "resources" / "html" / "index.html", app / "Contents" / "Resources" / "html" / "index.html"
     if app_html.exists() and src_html.read_bytes() != app_html.read_bytes():
         problems.append("빌드본 화면이 소스와 다릅니다 — 다시 빌드하십시오")
-    # ★ 인텔판 — build-x86_64/ 에 빌드본이 있으면 함께 낸다(--no-intel 이면 예전처럼 애플 실리콘판만)
-    intel = None if a.no_intel else find_intel_app()
+    # ★ 인텔판 — --intel 일 때만 함께 낸다(주지 않으면 build-x86_64/ 에 무엇이 남아 있든 예전처럼 애플 실리콘판만)
+    intel = find_intel_app() if a.intel else None
+    if a.intel_notes and not a.intel:
+        problems.append("--intel-notes 는 --intel 과 함께만 씁니다")
+    if a.intel and not intel:
+        problems.append("--intel 인데 build-x86_64/ 에 인텔판 빌드본이 없습니다 — ./build-x86_64.sh 로 빌드하십시오")
     intel_info = paths.info_plist(intel) if intel else {}
     intel_extra = ""
     if intel:
@@ -273,7 +278,7 @@ def main() -> int:
             else:
                 intel_extra = ip.read_text("utf-8")
         if (a.skip_dmg or a.resume) and not intel_dmg():
-            problems.append("인텔판 DMG(build-x86_64/*-intel.dmg)가 없습니다 — --skip-dmg 를 빼거나 --no-intel")
+            problems.append("인텔판 DMG(build-x86_64/*-intel.dmg)가 없습니다 — --skip-dmg 를 빼거나 --intel 을 빼십시오")
     run(["git", "fetch", "-q", "origin", branch])
     ahead = git("rev-list", "--count", "origin/%s..HEAD" % branch) or "?"
 
@@ -281,7 +286,7 @@ def main() -> int:
     print("  가지 %s @ %s · 올라가지 않은 커밋 %s개" % (branch, head, ahead))
     print("  태그 %s · 알림 글 %s (%d줄)" % (tag, paths.short(notes), len(notes.read_text("utf-8").splitlines())))
     if intel:
-        print("  인텔판 %s (함께 올림 · 빼려면 --no-intel)" % paths.short(intel))
+        print("  인텔판 %s (함께 올림 · --intel)" % paths.short(intel))
     for p in problems:
         print("  ✗ " + p)
     if problems:
@@ -322,7 +327,7 @@ def main() -> int:
             if intel:
                 idmg = intel_dmg()
                 if not idmg:
-                    print("인텔판 DMG 가 없습니다(build-x86_64/*-intel.dmg) — 빼려면 --no-intel")
+                    print("인텔판 DMG 가 없습니다(build-x86_64/*-intel.dmg) — 빼려면 --intel 없이")
                     return 1
                 assets.append(idmg)
                 body += intel_section(intel_info, Path(idmg).name, intel_extra).rstrip()
