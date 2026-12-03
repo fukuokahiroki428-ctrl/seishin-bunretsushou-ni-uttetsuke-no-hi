@@ -51,11 +51,21 @@ def version_of(app) -> str:
     return "%s (%s)" % (p.get("CFBundleShortVersionString", "?"), p.get("CFBundleVersion", "?"))
 
 
-def find_build_app():
-    for c in sorted(glob.glob(str(CHERNOBYL / "build" / "*.app"))):
+# ★ 판마다 빌드 폴더가 따로다 — 애플 실리콘판은 build.sh 가 build/, 인텔판(x86_64 · Ventura)은 build-x86_64.sh 가 build-x86_64/.
+#   기본(arm64)은 예전과 똑같이 build/ 만 본다. 인텔판은 부르는 쪽이 arch="x86_64" 로 고른다(--intel).
+BUILD_DIRS = {"arm64": "build", "x86_64": "build-x86_64"}
+
+
+def find_build_app(arch: str = "arm64"):
+    for c in sorted(glob.glob(str(CHERNOBYL / BUILD_DIRS.get(arch, "build") / "*.app"))):
         if is_our_app(c):
             return Path(c)
     return None
+
+
+def build_apps() -> list:
+    """두 판의 빌드본(있는 것만) — 설치본 · 켜진 앱 찾기에서 뺄 때 쓴다."""
+    return [b.resolve() for b in (find_build_app(k) for k in BUILD_DIRS) if b is not None]
 
 
 def running_apps() -> list:
@@ -64,7 +74,7 @@ def running_apps() -> list:
     ★ 설치 자리는 사람마다, 때마다 다르다(외장 디스크 → 문서 폴더로 옮긴 적이 있다). 정해 둔 자리만
       뒤지면 '쓰지 않는 설치본' 을 고쳐 놓고 끝날 수 있다. 켜져 있는 것이 곧 쓰는 것이다."""
     from . import proc    # proc 은 paths 를 부르지 않는다 — 고리 없음
-    build = find_build_app()
+    builds = build_apps()
     out = []
     for name in ("Hanishiki", "Miyo", "Predormition"):
         for pid in proc.pids_named(name):
@@ -72,7 +82,7 @@ def running_apps() -> list:
             app = next((q for q in Path(exe or "/").parents if q.suffix == ".app"), None)
             if not app or not is_our_app(app) or "akashi-iso" in str(app):
                 continue
-            if build is not None and app.resolve() == build.resolve():
+            if app.resolve() in builds:      # ★ 인텔판 빌드본(build-x86_64/)도 설치본이 아니다
                 continue
             if app not in out:
                 out.append(app)
@@ -85,14 +95,14 @@ def find_installed_apps() -> list:
     pats = ["/Applications/*.app", str(home / "Applications" / "*.app"), str(home / "Documents" / "*.app")]
     env = os.environ.get("HANISHIKI_APP")
     out = [Path(env)] if env and is_our_app(env) else []
-    build = find_build_app()
+    builds = build_apps()
     for p in running_apps():
         if p not in out:
             out.append(p)
     for pat in pats:
         for c in sorted(glob.glob(pat)):
             p = Path(c)
-            if is_our_app(p) and p not in out and (build is None or p.resolve() != build.resolve()):
+            if is_our_app(p) and p not in out and p.resolve() not in builds:
                 out.append(p)
     # 사용자 규칙: 컴퓨터 내부에서만 작업한다 — 점검이 외장 디스크의 앱을 열어 보지도 않게
     return [p for p in out if not str(p).startswith("/Volumes/")]
