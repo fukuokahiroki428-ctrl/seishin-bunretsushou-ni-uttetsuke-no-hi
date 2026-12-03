@@ -2195,3 +2195,39 @@ R1 공백 셋을 건너 12/12 · 바닥 표시, R2 건너뛰기로 until 검색 
   숫자만인 폴더 · 북마크)를 찾게 했습니다.
 
 시험(맥): 기능 시험 23가지 · 점검 6/6.
+
+---
+
+# ★ 맥 → 윈도우 (2026-11-29): r57 — X 2026 웹 규격(x-web) 따라가기 · 서명·해시 부트스트랩
+
+맥 `ueno` `eb43fc4` · `mac-4.0.0-r57`. r56(검색 POST·정지 계정)에 이어, X 가 웹 앱을 바꾸며 깨진 **서명·해시 재료 찾기**를 고쳤습니다.
+전부 요청 형식 맞추기이고 감지 회피·사람 흉내는 없습니다. **윈도우 트리도 같은 서명 로직이면 같은 일이 납니다.**
+
+### 무엇이 바뀌었나 (측정 2026-11-28/29, 공개 파일만)
+- X 로그아웃 루트 `x.com/` 와 로그아웃 `/home` 은 새 Vite x-web 앱(`abs.twimg.com/x-web/x-web/entry-client-logged-out-*.js`)을 줍니다.
+  이 화면에는 `ondemand.s` 청크 지도가 없어, XClientTransaction 식 파서가 "'NoneType' object has no attribute 'group'" 로 깨집니다.
+- 로그인 사용자도 **한 명씩** x-web 으로 옮겨지는 중입니다(2026-11-16~, twscrape #379/#384). 옮겨진 계정은 쿠키 붙인 `/home` 에서도
+  ondemand.s 가 없어 서명을 못 만듭니다.
+- **`x.com/i/jf/` 는 2026-11-29 현재도 로그인 없이 옛 responsive-web(main.js + ondemand.s)을 줍니다.** 다른 프로젝트들이 서명·쿼리ID
+  부트스트랩 출처로 이걸 씁니다: gallery-dl(기본 '/i/jf/'), Lqm1/x-client-transaction-id PR#24, ionic-bond/twitter-monitor PR#19,
+  public-clis/twitter-cli PR#106. 측정: `/i/jf/` 의 main.js 는 로그인 home 의 것과 바이트 동일(md5 7620cc60…).
+
+### 맥에서 고친 것 (윈도우도 같은 서명 로직이면 같은 조치가 필요)
+- **서명 부트스트랩이 쿠키 없는 `x.com/i/jf/` 로 물러섭니다** — 쿠키 붙인 /home 에 ondemand.s 지도가 없거나 x-web 이면. verification meta ·
+  loading-x-anim svg 4개 · ondemand.s id/hash · 지표를 한 응답에서(빌드 간 섞지 않음). 세션 쿠키는 /i/jf · abs.twimg 로 보내지 않습니다.
+- **애니메이션 프레임을 안전하게 고릅니다** — x-web HTML 은 `style#loading-x-anim-css` · `div#loading-x-anim-svgs` 도 `[id^=loading-x-anim]`
+  에 걸려, 그대로 쓰면 라이브러리가 엉뚱한 프레임을 집어 **틀린 서명을 조용히** 만듭니다. 4개(`loading-x-anim-0..3`)만 쓰고, 다 없으면 멈춥니다.
+- **서명이 준비 안 된 404 는 전부 '서명 문제'로** 봅니다(해시 수리로 낭비 안 함). 로그아웃 세션이면 'session_logged_out' 로 알리고 긁기·
+  부품 갱신·재시작을 건너뜁니다(부품이 낡아서가 아니라 로그인 화면이라서 — 다시 로그인해야 풀립니다).
+- **해시 긁기**: 쿠키 없는 `/i/jf/` 먼저 · x-web HTML 이면 캐시 유지(수리로 세지 않음) · 빠진 op(북마크·Favoriters·Retweeters 등)는 지연 chunk
+  지도에서 풀어 받기(최대 8개, 쿠키 없이) · Relay 서술자(id/name)는 해시 파일에 담지 않음.
+- **예비 쿼리ID 최신화**: UserByScreenName AMIBMjtxEEATh4z8V9GtRg · UserTweets D6z-FJI2pKuwEeYYxVIGbg · Likes ZjyvI1V9gajq5eclHCObzA ·
+  Followers Xe3y9_ndZ9-RtWz8zd_wpg · Following eDqlbOS46zda8jDT8dEQ_Q · TweetDetail dQDdKtt882nl-Km98FJGSQ ·
+  UserHighlightsTweets vukXwNm6argozncYmHqZDQ · SearchTimeline vLHjqbDv7TPFMBkIIO1nOA(그대로).
+
+### 아직 안 한 것(참고 · 측정 확신 낮음)
+- 로그인 사용자가 완전히 x-web 으로 가고 `/i/jf/` 도 x-web 이 되면: x-web 의 서명 청크를 정적 import 추적으로 찾기(twscrape #380),
+  Relay 지속 쿼리(이름·ID 가 다름 · `api.x.com/graphql/<id>/<name>` · GET 은 variables 만 · POST 는 {queryId,variables}), 응답 모양 변환.
+  지금은 `/i/jf/` 가 옛 화면을 줘서 필요 없습니다. 바뀌면 그때 포팅.
+
+실제 X 수용은 정상 계정으로 확인해야 합니다(맥의 계정 상태로는 검증 불가 — 오프라인 고정 파일 시험만). 맥 시험: 기능 24가지 · 점검 6/6 · 새 시험 unit_xweb(가짜 httpx).
