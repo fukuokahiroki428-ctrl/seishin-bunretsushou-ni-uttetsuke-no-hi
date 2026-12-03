@@ -79,7 +79,7 @@ def quit_gracefully(app: Path, wait: float = 30.0) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description="빌드를 설치본에 올리기 — 단계마다 묻는다")
     ap.add_argument("--to", help="설치본 .app (기본: 찾은 설치본이 하나일 때 그것)")
-    ap.add_argument("--build", help="올릴 빌드 .app (기본: mac/chernobyl/build 의 앱)")
+    ap.add_argument("--build", help="올릴 빌드 .app (기본: mac/chernobyl/build 의 앱 · 인텔 맥이면 build-x86_64 의 앱)")
     ap.add_argument("--dry-run", action="store_true", help="무엇을 할지만 보인다")
     ap.add_argument("--yes", action="store_true", help="묻지 않고 한다(켜 둔 앱 닫기 포함 — 조심)")
     ap.add_argument("--open", action="store_true", help="다 되면 연다")
@@ -87,12 +87,15 @@ def main() -> int:
                     help="켜 둔 설치본을 닫지 않고, 사람이 닫을 때까지(기본 180분) 기다렸다가 덮는다 — 수집 중일 때")
     a = ap.parse_args()
 
-    src = Path(a.build).resolve() if a.build else paths.find_build_app()
+    # ★ 기본 빌드는 이 맥의 하드웨어에 맞는 판 — 애플 실리콘이면 예전처럼 build/, 인텔 맥이면 build-x86_64/.
+    #   판이 어긋난 번들(--build 로 준 것)은 바로 아래 판 확인이 거절한다.
+    host_arm = arch.host_is_arm64()
+    src = Path(a.build).resolve() if a.build else paths.find_build_app("arm64" if host_arm else "x86_64")
     if not src or not paths.is_our_app(src):
-        print("올릴 빌드가 없습니다 — mac/chernobyl 에서 ./build.sh 부터")
+        print("올릴 빌드가 없습니다 — mac/chernobyl 에서 %s 부터" % ("./build.sh" if host_arm else "./build-x86_64.sh"))
         return 2
     # ★ 판 확인은 다른 무엇보다 먼저(--dry-run 이어도) — 하드웨어는 sysctl 로 본다(로제타 아래 파이썬이어도 애플 실리콘을 안다)
-    ed, host_arm = arch.edition(src), arch.host_is_arm64()
+    ed = arch.edition(src)
     if ed == "x86_64" and host_arm:
         print("인텔판(x86_64 전용) 빌드입니다 — 이 맥(애플 실리콘)에는 설치하지 않습니다: 번들 ID 가 같아 쓰는 앱을 덮습니다.\n"
               "  시험은 python3 akashi/iso.py start --intel (격리 사본) · 인텔 맥에는 DMG 로")
@@ -100,9 +103,12 @@ def main() -> int:
     if ed == "arm64" and not host_arm:
         print("애플 실리콘판(arm64 전용) 빌드입니다 — 이 인텔 맥에서는 돌지 않아 설치하지 않습니다(인텔판은 build-x86_64.sh)")
         return 2
-    if (paths.CHERNOBYL / "build" / ".build.lock").exists():
-        print("빌드가 아직 도는 중입니다(build/.build.lock) — 끝난 뒤에 다시")
-        return 2
+    # ★ 잠금은 그 번들의 빌드 폴더에 — build.sh 는 build/.build.lock, build-x86_64.sh 는 build-x86_64/.build.lock (doctor 와 같은 규칙).
+    #   예전처럼 build/.build.lock 도 늘 본다(--build 로 다른 자리를 줘도 애플 실리콘판 동작은 그대로).
+    for lock in dict.fromkeys((paths.CHERNOBYL / "build" / ".build.lock", src.parent / ".build.lock")):
+        if lock.exists():
+            print("빌드가 아직 도는 중입니다(%s/.build.lock) — 끝난 뒤에 다시" % lock.parent.name)
+            return 2
     if a.to:
         dst = Path(a.to).resolve()
     else:

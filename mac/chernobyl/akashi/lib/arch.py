@@ -3,8 +3,8 @@
 
     from lib import arch
     arch.edition(app)                         # "x86_64"(인텔판) · "arm64"(애플 실리콘판) · "universal" · ""(모름)
-    r = arch.check(app, "x86_64", "13.0")     # 번들 안 모든 Mach-O 가 x86_64 를 담고 그 판의 minos ≤ 13.0 인가
-    r["missing"], r["too_new"], r["plist_min"]
+    r = arch.check(app, "x86_64", "13.0")     # 번들 안 모든 Mach-O 가 x86_64 를 담고 그 판의 minos ≤ 13.0 · 빌드 맥 경로 없음인가
+    r["missing"], r["too_new"], r["bad_path"], r["plist_min"]
 
 ★ 왜 lipo · vtool 을 부르지 않고 직접 읽나
   · 번들에 Mach-O 가 수천 개(파이썬 확장 모듈 · Qt · Chrome)라 파일마다 두 번씩 도구를 띄우면 몇 분이 걸린다.
@@ -37,12 +37,23 @@ CPU_TYPE_POWERPC = 18
 LC_VERSION_MIN_MACOSX = 0x24
 LC_BUILD_VERSION = 0x32
 PLATFORM_MACOS = 1
+# ★ 의존 · rpath 명령 — 갈래 A 의 arch_gate.sh 가 otool -L · -l 로 보는 것과 같은 묶음(이름 글은 cmd+8 의 lc_str 자리)
+LC_LOAD_DYLIB = 0xC
+LC_LOAD_WEAK_DYLIB = 0x80000018
+LC_REEXPORT_DYLIB = 0x8000001F
+LC_LAZY_LOAD_DYLIB = 0x20
+LC_LOAD_UPWARD_DYLIB = 0x80000023
+LC_RPATH = 0x8000001C
+REF_CMDS = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_RPATH)
+# ★ 빌드하는 맥의 자리 — 받는 맥(2014 MBP)에는 없고, 홈 경로는 공개 DMG 에 사용자 이름을 남긴다(arch_gate.sh 와 같은 앞머리)
+BUILD_HOST_PREFIXES = ("/opt/homebrew", "/usr/local/")
 
 FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")                     # 큰 끝(fat 머리는 늘 big-endian)
 THIN_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",                    # 작은 끝 64 · 32
                b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")                    # 큰 끝(ppc — 옛 것)
 
-# ★ 인텔 맥에서 도는 슬라이스. x86_64h 는 Haswell 이상 전용인데 2014 MacBook Pro 13"(Iris 5100)가 Haswell 이라 함께 친다.
+# ★ 인텔 맥에서 도는 슬라이스. x86_64h 는 Haswell 이상 전용인데 2014 MacBook Pro 13"(Iris 5100)가 Haswell 이라 판 가르기에선 함께 친다.
+#   다만 게이트(check)는 갈래 A 의 arch_gate.sh 처럼 맨 x86_64 슬라이스를 요구한다(x86_64h 만 담은 파일은 '없음').
 X86_NAMES = ("x86_64", "x86_64h")
 ARM_NAMES = ("arm64", "arm64e")
 
@@ -83,8 +94,19 @@ def ver_tuple(s) -> tuple:
     return tuple(out[:3])
 
 
+def _lc_str(cmds: bytes, p: int, size: int, end: str) -> str:
+    """적재 명령 안의 lc_str(cmd+8 의 오프셋 → NUL 로 끝나는 글). 명령 밖을 가리키면 ''."""
+    if p + 12 > len(cmds):
+        return ""
+    o = struct.unpack(end + "I", cmds[p + 8:p + 12])[0]
+    if o < 12 or o >= size:
+        return ""
+    raw = cmds[p + o:p + size]
+    return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
 def _thin(f, off: int):
-    """off 자리의 mach 머리 하나 → (이름, minos 글 또는 None). 읽지 못하면 None."""
+    """off 자리의 mach 머리 하나 → (이름, minos 글 또는 None, 의존 · rpath 글 묶음). 읽지 못하면 None."""
     f.seek(off)
     head = f.read(32)
     if len(head) < 28 or head[:4] not in THIN_MAGICS:
@@ -94,10 +116,11 @@ def _thin(f, off: int):
     cputype, subtype, _ftype, ncmds, sizeofcmds = struct.unpack(end + "iIIII", head[4:24])
     hsize = 32 if is64 else 28
     if ncmds > 0x10000 or sizeofcmds > 0x1000000:          # 깨진 머리 — 엉뚱하게 큰 값을 읽지 않는다
-        return _cpu_name(cputype, subtype), None
+        return _cpu_name(cputype, subtype), None, ()
     f.seek(off + hsize)
     cmds = f.read(sizeofcmds)
     minos, old = None, None
+    refs = []
     p = 0
     for _ in range(ncmds):
         if p + 8 > len(cmds):
@@ -111,12 +134,21 @@ def _thin(f, off: int):
                 minos = ver_str(mo)
         elif cmd == LC_VERSION_MIN_MACOSX and p + 12 <= len(cmds):
             old = ver_str(struct.unpack(end + "I", cmds[p + 8:p + 12])[0])
+        elif cmd in REF_CMDS:
+            t = _lc_str(cmds, p, size, end)
+            if t:
+                refs.append(t)
         p += size
-    return _cpu_name(cputype, subtype), (minos or old)
+    return _cpu_name(cputype, subtype), (minos or old), tuple(refs)
 
 
 def slices(path) -> list:
     """Mach-O 파일의 슬라이스 [(이름, minos 또는 None)]. Mach-O 가 아니면 []."""
+    return [s[:2] for s in slices_full(path)]
+
+
+def slices_full(path) -> list:
+    """slices 와 같되 슬라이스마다 의존 dylib · rpath 글도 [(이름, minos, (경로…))]."""
     try:
         with open(path, "rb") as f:
             magic = f.read(8)
@@ -187,26 +219,44 @@ def want_names(want: str) -> tuple:
     return X86_NAMES if want.startswith("x86_64") else ARM_NAMES if want.startswith("arm64") else (want,)
 
 
-def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
-    """번들 정적 게이트(build-x86_64.sh 와 같은 규칙).
+def build_host_prefixes() -> tuple:
+    """빌드 맥의 자리 앞머리 — /opt/homebrew · /usr/local/ · 이 사용자의 홈(진짜 홈과 HOME 둘 다, 링크 풀어서)."""
+    homes = []
+    for h in (paths.real_home(), Path.home().resolve()):
+        t = str(h).rstrip("/") + "/"
+        if t != "/" and t not in homes:
+            homes.append(t)
+    return BUILD_HOST_PREFIXES + tuple(homes)
 
-    missing  — want 슬라이스가 없는 파일 [(상대 경로, '담은 판들')]
+
+def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
+    """번들 정적 게이트(갈래 A 의 arch_gate.sh — build-x86_64.sh 가 부르는 게이트 — 와 같은 규칙).
+
+    missing  — want 슬라이스가 없는 파일 [(상대 경로, '담은 판들')] · want 가 x86_64 면 맨 x86_64 슬라이스만 친다
     too_new  — want 슬라이스의 minos 가 max_minos 를 넘는 파일 [(상대 경로, minos)]
+    bad_path — (x86_64 판만) want 슬라이스의 의존 · rpath 가 빌드 맥 자리를 가리키는 파일 [(상대 경로, '경로들')]
     plist_min — Info.plist 의 LSMinimumSystemVersion(없으면 '') · plist_bad: 그 값이 max_minos 를 넘는가
     top      — want 슬라이스 minos 의 최대값(넘지 않았을 때 '모두 ≤' 를 보일 때)"""
     app = Path(app)
-    names = want_names(want)
+    # ★ arch_gate.sh 는 lipo -archs 에 맨 'x86_64' 가 있어야 하고 minos · 의존도 그 슬라이스(-arch x86_64)만 본다 — 같게 맞춘다
+    names = ("x86_64",) if want == "x86_64" else want_names(want)
+    # ★ 빌드 맥 경로는 인텔판 규칙이다(arch_gate.sh). 애플 실리콘판은 build.sh 게이트처럼 아키텍처만 본다 — 늘던 실패를 만들지 않게
+    bad_pre = build_host_prefixes() if want.startswith("x86_64") else ()
     lim = ver_tuple(max_minos) if max_minos else None
     files = macho_files(app)
-    missing, too_new = [], []
+    missing, too_new, bad_path = [], [], []
     top = None
     for p in files:
-        ss = slices(p)
+        ss = slices_full(p)
         rel = str(p.relative_to(app))
         hit = [s for s in ss if s[0] in names]
         if not hit:
             missing.append((rel, " ".join(s[0] for s in ss) or "?"))
             continue
+        if bad_pre:
+            bad = sorted({r for s in hit for r in s[2] if r.startswith(bad_pre)})
+            if bad:
+                bad_path.append((rel, " ".join(bad[:3])))
         mins = [s[1] for s in hit if s[1]]
         if not mins:
             continue
@@ -217,7 +267,7 @@ def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
         if lim and ver_tuple(worst) > lim:
             too_new.append((rel, worst))
     pm = str(paths.info_plist(app).get("LSMinimumSystemVersion") or "") if plist else ""
-    return {"files": len(files), "missing": missing, "too_new": too_new, "top": top or "",
+    return {"files": len(files), "missing": missing, "too_new": too_new, "bad_path": bad_path, "top": top or "",
             "plist_min": pm, "plist_bad": bool(plist and lim and pm and ver_tuple(pm) > lim)}
 
 

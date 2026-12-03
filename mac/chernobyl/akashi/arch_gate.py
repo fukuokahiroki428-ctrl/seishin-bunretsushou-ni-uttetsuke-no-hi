@@ -10,9 +10,13 @@
   인텔판은 이 맥(애플 실리콘)에선 로제타로만 시험한다. 그런데 로제타 아래에서도 arm64 를 담은 자식 프로세스(도구 · Chrome ·
   파이썬)는 네이티브로 뜨고, minos 가 높은 dylib 도 macOS 27 에선 멀쩡히 적재된다 — 사본이 잘 돌아도 2014 MacBook Pro 의
   Ventura 에서는 'Bad CPU type' · 'dyld: Symbol not found' 로 멈출 수 있다. 그래서 파일 머리를 직접 읽어 본다.
-★ 규칙은 build-x86_64.sh 의 게이트와 같다: 모든 Mach-O 에 x86_64 슬라이스 · 그 슬라이스의 minos ≤ 13.0 · Info.plist 의
-  LSMinimumSystemVersion ≤ 13.0(넘으면 Finder 가 '이 Mac 에서 열 수 없음'). arm64 판은 build.sh 처럼 arm64 만 본다.
+★ 규칙은 build-x86_64.sh 가 부르는 갈래 A 의 arch_gate.sh 와 같다: 모든 Mach-O 에 맨 x86_64 슬라이스(x86_64h 만이면 없음) ·
+  그 슬라이스의 minos ≤ 13.0 · 그 슬라이스의 의존 · rpath 가 빌드 맥 자리(/opt/homebrew · /usr/local/ · 이 사용자의 홈)를
+  가리키지 않음. 여기에 Info.plist 의 LSMinimumSystemVersion ≤ 13.0(넘으면 Finder 가 '이 Mac 에서 열 수 없음')을 더 본다.
+  arm64 판은 build.sh 처럼 arm64 만 본다(경로 검사 없음).
   인텔판은 perl 을 번들하지 않는다 — 이 맥의 /usr/bin/perl 은 minos 27 이라, 들어 있으면 여기서 걸린다.
+★ 빌드의 게이트는 arch_gate.sh 그대로다 — 이 파일은 akashi(doctor · 손 점검)에서 같은 판정을 보는 거울이다. 빌드 스크립트가
+  이것을 부르게 바꾸지 않는다(규칙 원본은 하나 — 한쪽을 고치면 다른 쪽과 tests/unit_arch.py 도 함께).
 
 종료 코드: 0 통과 · 1 걸림 · 2 돌릴 수 없음(번들이 아님 등)
 """
@@ -40,19 +44,24 @@ def gate(app: Path, want: str, minos, plist: bool = True, limit: int = 40, out=p
         out("  ✗ %s: minos %s > %s" % (rel, mo, minos))
     if len(r["too_new"]) > limit:
         out("  … minos 넘는 것 %d개 더" % (len(r["too_new"]) - limit))
+    for rel, bp in r["bad_path"][:limit]:
+        out("  ✗ %s: 빌드 맥의 경로를 가리킴 — %s" % (rel, bp))
+    if len(r["bad_path"]) > limit:
+        out("  … 빌드 맥 경로 %d개 더" % (len(r["bad_path"]) - limit))
     if r["plist_bad"]:
         out("  ✗ Info.plist LSMinimumSystemVersion %s > %s — 그 macOS 에서 열리지 않습니다" % (r["plist_min"], minos))
-    bad = len(r["missing"]) + len(r["too_new"]) + (1 if r["plist_bad"] else 0)
+    bad = len(r["missing"]) + len(r["too_new"]) + len(r["bad_path"]) + (1 if r["plist_bad"] else 0)
     if not r["files"]:
         out("✗ 실행 파일을 하나도 찾지 못했습니다 — 번들이 비었습니다")
         return 1
     if bad:
-        out("✗ 걸린 것 %d개 — %s 없음 %d · minos 넘음 %d%s"
-            % (bad, want, len(r["missing"]), len(r["too_new"]), " · Info.plist" if r["plist_bad"] else ""))
+        out("✗ 걸린 것 %d개 — %s 없음 %d · minos 넘음 %d · 빌드 맥 경로 %d%s"
+            % (bad, want, len(r["missing"]), len(r["too_new"]), len(r["bad_path"]), " · Info.plist" if r["plist_bad"] else ""))
         return 1
-    out("  실행 파일 %d 개 모두 %s%s%s" % (r["files"], want,
+    out("  실행 파일 %d 개 모두 %s%s%s%s" % (r["files"], want,
         (" · minos 최대 %s" % r["top"]) if (minos and r["top"]) else "",
-        (" · Info.plist 최소 %s" % r["plist_min"]) if (minos and r["plist_min"]) else ""))
+        (" · Info.plist 최소 %s" % r["plist_min"]) if (minos and r["plist_min"]) else "",
+        " · 빌드 맥 경로 없음" if want.startswith("x86_64") else ""))
     return 0
 
 

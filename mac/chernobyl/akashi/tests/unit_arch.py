@@ -7,7 +7,8 @@
 ★ 왜 — 인텔판(x86_64 · macOS 13 Ventura)은 이 맥에선 로제타 사본으로만 돌려 볼 수 있고, 로제타 아래에선 arm64 를 담은 자식도
   minos 가 높은 dylib 도 멀쩡히 돈다. 그래서 정적 게이트가 틀리면(슬라이스를 못 읽거나 · 옛 LC_VERSION_MIN_MACOSX 를 놓치거나 ·
   자바 class 를 Mach-O 로 보거나) 아무도 모른 채 2014 MacBook Pro 에서 멈춘다. 꼴마다 하나씩 만들어 본다:
-  얇은 x86_64 · fat(x86_64+arm64) · fat64 · x86_64h · 옛 버전 명령 · minos 27 의 perl · arm64 전용 deno · 자바 class · 링크.
+  얇은 x86_64 · fat(x86_64+arm64) · fat64 · x86_64h · 옛 버전 명령 · minos 27 의 perl · arm64 전용 deno · 자바 class · 링크 ·
+  빌드 맥 자리(홈의 rpath · /opt/homebrew 의존 — 갈래 A 의 arch_gate.sh 가 거르는 것)와 그렇지 않은 @rpath · /usr/lib.
 """
 from __future__ import annotations
 
@@ -36,8 +37,20 @@ def ver(s: str) -> int:
     return (a << 16) | (b << 8) | c
 
 
-def thin(cpu, minos=None, old=None) -> bytes:
-    """64비트 작은 끝 mach 머리 + (LC_BUILD_VERSION | LC_VERSION_MIN_MACOSX) + 쓸모없는 명령 하나(LC_UUID 꼴)"""
+def _strcmd(cmd: int, text: str) -> bytes:
+    """의존(dylib_command — 이름은 24 자리) · rpath(rpath_command — 12 자리) 명령, 8바이트 맞춤"""
+    off = 12 if cmd == arch.LC_RPATH else 24
+    body = text.encode() + b"\0"
+    size = (off + len(body) + 7) // 8 * 8
+    if cmd == arch.LC_RPATH:
+        head = struct.pack("<III", cmd, size, off)
+    else:
+        head = struct.pack("<IIIIII", cmd, size, off, 2, 0x10000, 0x10000)
+    return head + body + b"\0" * (size - off - len(body))
+
+
+def thin(cpu, minos=None, old=None, refs=()) -> bytes:
+    """64비트 작은 끝 mach 머리 + (LC_BUILD_VERSION | LC_VERSION_MIN_MACOSX) + 쓸모없는 명령 하나(LC_UUID 꼴) + refs [(명령, 글)]"""
     cmds = b""
     n = 0
     cmds += struct.pack("<II16s", 0x1B, 24, b"\0" * 16)             # LC_UUID — 건너뛰기를 본다
@@ -47,6 +60,9 @@ def thin(cpu, minos=None, old=None) -> bytes:
         n += 1
     if old:
         cmds += struct.pack("<IIII", arch.LC_VERSION_MIN_MACOSX, 16, ver(old), ver(old))
+        n += 1
+    for cmd, text in refs:
+        cmds += _strcmd(cmd, text)
         n += 1
     head = struct.pack("<IiIIIIII", 0xFEEDFACF, cpu[0], cpu[1], 6, n, len(cmds), 0, 0)
     return head + cmds + b"\0" * 64
@@ -95,12 +111,17 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="akashi-unit-arch-") as td:
         root = Path(td)
-        app = make_app(root, thin(X86, "13.0"))
+        # 받는 맥에도 있는 자리(@rpath · @loader_path · /usr/lib · /System)는 걸리면 안 된다
+        app = make_app(root, thin(X86, "13.0", refs=[(arch.LC_RPATH, "@executable_path/../Frameworks"),
+                                                     (arch.LC_LOAD_DYLIB, "@rpath/QtCore.framework/Versions/A/QtCore"),
+                                                     (arch.LC_LOAD_DYLIB, "/usr/lib/libSystem.B.dylib"),
+                                                     (arch.LC_LOAD_WEAK_DYLIB, "/System/Library/Frameworks/AppKit.framework/AppKit")]))
         put(app, "Frameworks/QtCore.framework/Versions/A/QtCore", fat([(X86, thin(X86, "13.0")), (ARM, thin(ARM, "13.0"))]), 0o644)
         put(app, "Resources/tools/ffmpeg", thin(X86, "12.0"))
         put(app, "Resources/python_env/lib/_ssl.so", thin(X86, old="10.15"), 0o644)
         put(app, "Resources/python_env/lib/_old.so", thin(X86), 0o644)                      # 판 명령 없음 — 모름
-        put(app, "Resources/tools/hx", thin(X86H, "13.0"))                                   # Haswell 전용 — 2014 MBP 는 돈다
+        put(app, "Resources/tools/hx", thin(X86H, "13.0"))                # Haswell 전용만 — arch_gate.sh 처럼 'x86_64 없음'
+        put(app, "Resources/tools/hx2", fat([(X86, thin(X86, "13.0")), (X86H, thin(X86H, "13.0"))]))   # 맨 x86_64 도 있음 — 통과
         put(app, "Resources/tools/fat64", fat([(X86, thin(X86, "11.0")), (ARME, thin(ARME, "11.0"))], is64=True))
         put(app, "Resources/tools/perl/bin/perl", fat([(X86, thin(X86, "27.2")), (ARME, thin(ARME, "27.2"))]))
         put(app, "Resources/tools/deno", thin(ARM, "11.0"))
@@ -119,21 +140,48 @@ def main() -> int:
         ok("판 가르기 — 인텔판", arch.edition(app) == "x86_64", arch.edition(app))
 
         r = arch.check(app, "x86_64", "13.0")
-        ok("Mach-O 수(링크 · class · 글 뺌)", r["files"] == 9, r["files"])
-        ok("x86_64 없는 것 = arm64 전용 deno 하나", [m[0] for m in r["missing"]] == ["Contents/Resources/tools/deno"], r["missing"])
+        ok("Mach-O 수(링크 · class · 글 뺌)", r["files"] == 10, r["files"])
+        ok("x86_64 없는 것 = arm64 전용 deno · x86_64h 만인 hx", r["missing"] == [("Contents/Resources/tools/deno", "arm64"),
+           ("Contents/Resources/tools/hx", "x86_64h")], r["missing"])
+        ok("판 가르기는 x86_64h 도 인텔로", arch.edition(make_app(root / "h", thin(X86H, "13.0"))) == "x86_64")
+        ok("의존 · rpath 읽기", arch.slices_full(app / "Contents/MacOS/Hanishiki")[0][2][:2]
+           == ("@executable_path/../Frameworks", "@rpath/QtCore.framework/Versions/A/QtCore"),
+           arch.slices_full(app / "Contents/MacOS/Hanishiki"))
+        ok("@rpath · /usr/lib · /System 은 빌드 맥 경로 아님", r["bad_path"] == [], r["bad_path"])
         ok("minos 넘는 것 = minos 27.2 perl 하나", r["too_new"] == [("Contents/Resources/tools/perl/bin/perl", "27.2")], r["too_new"])
         ok("Info.plist 13.0 은 통과", r["plist_min"] == "13.0" and not r["plist_bad"])
 
         lines = []
         code = arch_gate.gate(app, "x86_64", "13.0", out=lines.append)
-        ok("게이트 — 걸림(종료 1) · 두 줄", code == 1 and sum(1 for ln in lines if ln.lstrip().startswith("✗ Contents/Resources")) == 2,
+        ok("게이트 — 걸림(종료 1) · 세 줄", code == 1 and sum(1 for ln in lines if ln.lstrip().startswith("✗ Contents/Resources")) == 3,
            " | ".join(lines))
 
         os.remove(app / "Contents/Resources/tools/deno")
+        os.remove(app / "Contents/Resources/tools/hx")
         shutil.rmtree(app / "Contents/Resources/tools/perl")        # 인텔판은 perl 을 번들하지 않는다(시스템 perl)
         lines = []
         code = arch_gate.gate(app, "x86_64", "13.0", out=lines.append)
-        ok("게이트 — 고친 뒤 통과", code == 0 and "minos 최대 13.0" in lines[-1], lines[-1:])
+        ok("게이트 — 고친 뒤 통과", code == 0 and "minos 최대 13.0" in lines[-1] and "빌드 맥 경로 없음" in lines[-1], lines[-1:])
+
+        # 빌드 맥 자리 — 공식 Qt 를 ~/Qt 에서 쓰면 CMake 가 박는 rpath · Homebrew 의 dylib (arch_gate.sh 와 같은 앞머리)
+        home_rp = str(Path.home().resolve() / "Qt" / "6.11.3" / "macos" / "lib")
+        put(app, "Resources/tools/qtrp", thin(X86, "13.0", refs=[(arch.LC_RPATH, home_rp)]))
+        put(app, "Resources/tools/brew", thin(X86, "13.0", refs=[(arch.LC_LOAD_DYLIB, "/opt/homebrew/opt/libpng/lib/libpng16.16.dylib")]))
+        put(app, "Resources/tools/usrlocal", fat([(X86, thin(X86, "13.0", refs=[(arch.LC_REEXPORT_DYLIB, "/usr/local/opt/x/lib/x.dylib")])),
+                                                  (ARM, thin(ARM, "13.0"))]))
+        # x86_64h 슬라이스의 경로는 보지 않는다(arch_gate.sh 는 -arch x86_64 만) — 맨 x86_64 는 깨끗
+        put(app, "Resources/tools/hx3", fat([(X86, thin(X86, "13.0")),
+                                             (X86H, thin(X86H, "13.0", refs=[(arch.LC_RPATH, "/opt/homebrew/lib")]))]))
+        r = arch.check(app, "x86_64", "13.0")
+        ok("빌드 맥 경로 = 홈 rpath · /opt/homebrew · /usr/local/ 셋", [b[0] for b in r["bad_path"]]
+           == ["Contents/Resources/tools/brew", "Contents/Resources/tools/qtrp", "Contents/Resources/tools/usrlocal"]
+           and r["bad_path"][1][1] == home_rp and not r["missing"] and not r["too_new"], r["bad_path"])
+        lines = []
+        code = arch_gate.gate(app, "x86_64", "13.0", out=lines.append)
+        ok("게이트 — 빌드 맥 경로로 걸림(종료 1)", code == 1 and sum(1 for ln in lines if "빌드 맥의 경로를 가리킴" in ln) == 3,
+           " | ".join(lines))
+        for n in ("qtrp", "brew", "usrlocal", "hx3"):
+            os.remove(app / "Contents/Resources/tools" / n)
 
         (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(
             {"CFBundleExecutable": "Hanishiki", "CFBundleIdentifier": "com.hanishiki.test", "LSMinimumSystemVersion": "14.0"}))
@@ -143,10 +191,11 @@ def main() -> int:
 
         arm = make_app(root / "arm", thin(ARM, "26.0"), plist_min="26.0")
         put(arm, "Resources/tools/ffprobe", thin(X86, "12.0"))
+        put(arm, "Resources/tools/brew", thin(ARM, "26.0", refs=[(arch.LC_RPATH, "/opt/homebrew/lib")]))   # 애플 실리콘판은 경로를 안 봄
         ok("판 가르기 — 애플 실리콘판", arch.edition(arm) == "arm64", arch.edition(arm))
         r = arch.check(arm, "arm64", None)
         ok("arm64 판은 minos 를 안 보고 x86_64 전용만 잡음", [m[0] for m in r["missing"]] == ["Contents/Resources/tools/ffprobe"]
-           and not r["too_new"] and not r["plist_bad"], r)
+           and not r["too_new"] and not r["plist_bad"] and not r["bad_path"], r)
 
         uni = make_app(root / "uni", fat([(X86, thin(X86, "13.0")), (ARM, thin(ARM, "13.0"))]))
         ok("판 가르기 — universal", arch.edition(uni) == "universal")

@@ -161,7 +161,7 @@ def check_app(app: Path, rep: Report, quick: bool, is_build: bool) -> None:
 
 
 def check_intel_arch(app: Path, rep: Report) -> None:
-    """인텔판 — 모든 Mach-O 에 x86_64 · 그 슬라이스의 minos ≤ 13.0 · Info.plist 최소 판 ≤ 13.0 (arch_gate.py 와 같은 규칙).
+    """인텔판 — 모든 Mach-O 에 x86_64 · 그 슬라이스의 minos ≤ 13.0 · 빌드 맥 경로 없음 · Info.plist 최소 판 ≤ 13.0 (arch_gate.py 와 같은 규칙).
     ★ 로제타 아래에선 arm64 를 담은 자식은 네이티브로 뜨고 minos 가 높아도 macOS 27 이 적재해 준다 — 사본이 돌아도 Ventura 에선
       멈출 수 있어 파일 머리로 본다."""
     r = arch.check(app, "x86_64", INTEL_MINOS)
@@ -171,6 +171,11 @@ def check_intel_arch(app: Path, rep: Report) -> None:
     new = ["%s(%s)" % m for m in r["too_new"]]
     rep.add("OK" if not new else "FAIL", "최소 macOS ≤ %s (Ventura)" % INTEL_MINOS,
             ("x86_64 판 minos 최대 %s" % (r["top"] or "?")) if not new else "넘는 것(Ventura 에서 적재 못 함): " + ", ".join(new[:6]))
+    # ★ 빌드 맥 자리(/opt/homebrew · /usr/local/ · 홈)를 가리키는 의존 · rpath — build-x86_64.sh 의 arch_gate.sh 도 실패로 본다.
+    #   받는 맥에는 없는 자리라 앱이 뜨지 않고, 홈 경로는 공개 DMG 에 사용자 이름을 남긴다
+    bp = ["%s(%s)" % m for m in r["bad_path"]]
+    rep.add("OK" if not bp else "FAIL", "빌드 맥 경로(의존 · rpath)",
+            "없음" if not bp else "가리키는 것(인텔 맥에 없는 자리): " + ", ".join(bp[:6]))
     pm = r["plist_min"]
     rep.add("FAIL" if r["plist_bad"] else ("OK" if pm else "WARN"), "Info.plist 최소 macOS",
             ("%s — Ventura 에서 열리지 않습니다" % pm) if r["plist_bad"] else (pm or "LSMinimumSystemVersion 없음"))

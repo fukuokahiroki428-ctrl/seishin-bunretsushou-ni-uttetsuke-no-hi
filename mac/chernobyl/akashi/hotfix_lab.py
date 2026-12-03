@@ -104,7 +104,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import iso  # noqa: E402  격리 사본 기록(state.json)을 iso.py 와 같은 규칙으로 읽는다
 from lib import cdp as cdplib  # noqa: E402
-from lib import paths, proc  # noqa: E402
+from lib import arch, paths, proc  # noqa: E402
 from lib.cdp import CdpError, Page  # noqa: E402
 from lib.ws import WsError  # noqa: E402
 
@@ -596,7 +596,21 @@ class Ctx:
 def app_for(st: dict):
     if st and iso.running(st) and st.get("app") and paths.is_our_app(st["app"]):
         return Path(st["app"])
+    # ★ inspect_all/run_all 의 --intel · --app 이 넘긴 번들 — iso.py start 도 --app 없이 이 값을 쓰므로 같은 번들을 본다.
+    #   값이 없으면 예전처럼 build/ 의 애플 실리콘판.
+    pick = os.environ.get("AKASHI_ISO_APP") or ""
+    if pick and paths.is_our_app(pick):
+        return Path(pick).resolve()
     return paths.find_build_app()
+
+
+def iso_start_timeout() -> float:
+    """iso.py start 를 기다릴 초. 로제타로 띄우는 인텔판은 iso.py 가 화면 180초 + 자가 진단 150초(+ 3초)까지 기다리니
+    그보다 넉넉히 — 아니면 사본이 뜨는 중에 iso.py 를 죽이고 '띄우지 못했다' 고 한다. 애플 실리콘판은 예전처럼 180초."""
+    app = app_for({})
+    if app is not None and arch.edition(app) == "x86_64" and arch.host_is_arm64():
+        return 180 + 150 + 60
+    return 180
 
 
 def sandbox_hotfix_dir(st: dict):
@@ -1058,7 +1072,7 @@ class LabRun:
     # ── 사본 ──
     def start_iso(self) -> None:
         self.say("  격리 사본을 띄웁니다 — 고침 주소 %s" % self.url)
-        rc, out = iso_call(["start", "--port", str(self.a.port), "--hotfix-base", self.url], timeout=180)
+        rc, out = iso_call(["start", "--port", str(self.a.port), "--hotfix-base", self.url], timeout=iso_start_timeout())
         self.started = True          # 반쯤 떴어도 우리가 끈다
         for l in out:
             if rc != 0 or self.a.verbose or l.startswith("띄움"):

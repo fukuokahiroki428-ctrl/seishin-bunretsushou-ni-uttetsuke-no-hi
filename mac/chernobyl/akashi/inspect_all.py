@@ -32,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from lib import paths, proc  # noqa: E402
+from lib import arch, paths, proc  # noqa: E402
 
 VERDICT = ("통과", "문제", "돌릴 수 없음", "실패", "도중에 멈춤")
 
@@ -107,11 +107,14 @@ def main() -> int:
         plan.append(("정비 점검", "doctor.py", ["--no-installed"] + (["--app", str(app)] if app else [])))
     if a.hotfix:
         plan.append(("고침 꾸러미", "hotfix_lab.py", ["run", "--replace"] + (["--keep-app"] if (a.keep or not started) else [])))
+    # ★ 고침 실험실은 사본을 두 번까지 다시 띄운다 — 로제타로 띄우는 인텔판은 한 번에 6분 남짓까지 걸릴 수 있어 15분으로는 모자랄 수 있다
+    slow = bool(app) and arch.edition(app) == "x86_64" and arch.host_is_arm64()
     rows = []
     try:
         for label, name, args in plan:
             print("… %s (%s)" % (label, name), flush=True)
-            code, last, secs = tool(name, args, a.port, a.verbose, app=app)
+            code, last, secs = tool(name, args, a.port, a.verbose, app=app,
+                                    timeout=1800 if (slow and name == "hotfix_lab.py") else 900)
             rows.append((label, code, last, secs))
     except KeyboardInterrupt:
         rows.append(("(멈춤)", 2, "사용자가 멈춤(Ctrl-C)", 0))
