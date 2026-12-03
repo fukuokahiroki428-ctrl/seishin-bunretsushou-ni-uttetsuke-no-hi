@@ -6,6 +6,7 @@
     python3 akashi/release.py --notes notes.md             # 한 단계씩 묻고
     python3 akashi/release.py --notes notes.md --skip-dmg  # 이미 만든 build/*.dmg 로
     python3 akashi/release.py --notes notes.md --resume    # 태그까지 나간 뒤 끊긴 판을 잇는다(태그가 HEAD 일 때만)
+    python3 akashi/release.py --notes notes.md --no-intel  # 인텔판(build-x86_64/)이 있어도 애플 실리콘판만
 
 ★ 규칙(지금까지의 판과 같게)
   태그는 mac-<판>-r<번호> — 번호는 그 판의 가장 큰 r 번호 + 1 을 스스로 셈한다. 'v' 로 시작하는 태그는
@@ -16,11 +17,16 @@
 ★ 확인하는 것
   mac/chernobyl 에 커밋 안 한 변경이 없는지 · 가지가 올라가 있는지(아니면 올릴지 묻는다) ·
   빌드본 서명 · 빌드본 화면(html)이 소스와 같은지(자원만 바꾼 빌드가 옛것을 남긴 일이 있었다).
+★ 인텔판(x86_64 · macOS 13 — build-x86_64.sh)
+  build-x86_64/ 에 인텔판 빌드본이 있으면 같은 릴리스에 Hanishiki-<판>-intel.dmg 를 함께 올린다(사용자 결정: 앱은 따로,
+  판은 같이). 인텔판도 애플 실리콘판과 같은 확인(서명 · 판 번호 · 화면)을 받고, 실행 파일이 x86_64 · 최소 macOS ≤ 13.0 인지
+  본다. 알림 글 끝에 인텔판 안내(--intel-notes 로 바꿀 수 있다)와 인텔판 '빌드에 쓴 것' 이 붙는다. 없으면 예전과 똑같다.
 """
 from __future__ import annotations
 
 import argparse
 import glob
+import plistlib
 import re
 import subprocess
 import sys
@@ -30,6 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import paths  # noqa: E402
 
 CH = paths.CHERNOBYL
+INTEL_DIR = CH / "build-x86_64"
+INTEL_MINOS_MAX = (13, 0)
 
 
 def run(cmd, cwd=None, check=False) -> subprocess.CompletedProcess:
@@ -72,24 +80,114 @@ def build_footer(app: Path, info: dict) -> str:
         parts = line.split()
         if len(parts) >= 2:
             brew[parts[0]] = parts[-1]
+    items = [
+        "Qt %s" % brew.get("qtbase", "?"),
+        "QtWebEngine %s" % brew.get("qtwebengine", "?"),
+        "cmake %s" % brew.get("cmake", "?"),
+        "최소 macOS %s" % (info.get("LSMinimumSystemVersion") or "?"),
+    ] + bundle_items(app, out)
+    return "\n\n---\n빌드에 쓴 것: " + " · ".join(items) + "\n"
+
+
+def bundle_items(app: Path, out) -> list:
+    """번들 안 도구의 판(파이썬 · ffmpeg · ffprobe · deno · rclone) — 애플 실리콘판 · 인텔판이 함께 쓴다."""
     macos = app / "Contents" / "MacOS"
     tools = app / "Contents" / "Resources" / "tools"
     def first(text, pat):
         m = re.search(pat, text)
         return m.group(1) if m else "?"
     py = app / "Contents" / "Resources" / "python_env" / "bin" / "python3"
-    items = [
-        "Qt %s" % brew.get("qtbase", "?"),
-        "QtWebEngine %s" % brew.get("qtwebengine", "?"),
-        "cmake %s" % brew.get("cmake", "?"),
-        "최소 macOS %s" % (info.get("LSMinimumSystemVersion") or "?"),
+    return [
         "파이썬 %s" % first(out([str(py), "-I", "-B", "--version"]), r"Python (\S+)"),
         "ffmpeg %s" % first(out([str(macos / "ffmpeg"), "-version"]), r"ffmpeg version (\S+)"),
         "ffprobe %s" % first(out([str(macos / "ffprobe"), "-version"]), r"ffprobe version (\S+)"),
         "deno %s" % first(out([str(macos / "deno"), "--version"]), r"deno (\S+)"),
         "rclone %s" % first(out([str(tools / "rclone"), "version"]), r"rclone (v\S+)"),
     ]
-    return "\n\n---\n빌드에 쓴 것: " + " · ".join(items) + "\n"
+
+
+# ── 인텔판(x86_64) ─────────────────────────────────────────────────────────
+def find_intel_app():
+    """build-x86_64/ 의 인텔판 빌드본(우리 앱 · 없으면 None)."""
+    for c in sorted(glob.glob(str(INTEL_DIR / "*.app"))):
+        if paths.is_our_app(c):
+            return Path(c)
+    return None
+
+
+def intel_dmg(folder: Path = INTEL_DIR):
+    """가장 새 인텔판 DMG(이름이 -intel.dmg 로 끝나는 것)."""
+    dmgs = sorted(glob.glob(str(folder / "*-intel.dmg")), key=lambda p: Path(p).stat().st_mtime)
+    return dmgs[-1] if dmgs else None
+
+
+def arm_dmgs(folder: Path) -> list:
+    """애플 실리콘판 DMG 후보 — 오래된 것부터. 인텔판(-intel.dmg)은 섞지 않는다."""
+    return sorted((p for p in glob.glob(str(folder / "*.dmg")) if not p.endswith("-intel.dmg")),
+                  key=lambda p: Path(p).stat().st_mtime)
+
+
+def ver_tuple(v) -> tuple:
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return (999,)
+
+
+def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
+    """인텔판 빌드본 확인 — 애플 실리콘판과 같은 것 + 아키텍처 · 최소 macOS."""
+    p = []
+    if check_bv and str(info.get("CFBundleVersion") or "") != want_bv:
+        p.append("인텔판 판 번호 %s 가 낼 판(%s)과 다릅니다 — ./build-x86_64.sh 로 다시 빌드하십시오"
+                 % (info.get("CFBundleVersion") or "?", want_bv))
+    if (INTEL_DIR / ".build.lock").exists():
+        p.append("인텔판 빌드가 아직 도는 중입니다(build-x86_64/.build.lock)")
+    if run(["codesign", "--verify", "--deep", "--strict", str(app)]).returncode != 0:
+        p.append("인텔판 서명이 틀립니다")
+    who = run(["codesign", "-dvv", str(app)])
+    if "Signature=adhoc" in (who.stderr or "") + (who.stdout or ""):
+        p.append("인텔판이 ad-hoc 서명입니다")
+    archs = run(["lipo", "-archs", str(paths.exe_of(app))]).stdout.split()
+    if "x86_64" not in archs:
+        p.append("인텔판 실행 파일에 x86_64 가 없습니다(%s)" % (" ".join(archs) or "?"))
+    if ver_tuple(info.get("LSMinimumSystemVersion") or "99") > INTEL_MINOS_MAX:
+        p.append("인텔판 최소 macOS %s 가 13.0 을 넘습니다 — Ventura 에서 안 뜹니다" % info.get("LSMinimumSystemVersion"))
+    src_html, app_html = CH / "resources" / "html" / "index.html", app / "Contents" / "Resources" / "html" / "index.html"
+    if app_html.exists() and src_html.read_bytes() != app_html.read_bytes():
+        p.append("인텔판 화면이 소스와 다릅니다 — 다시 빌드하십시오")
+    return p
+
+
+def intel_section(info: dict, dmg_name: str, extra: str = "") -> str:
+    """알림 글에 붙이는 인텔판 안내 — --intel-notes 가 있으면 그 글로."""
+    if extra.strip():
+        return "\n\n" + extra.strip() + "\n"
+    return ("\n\n### 인텔 맥(x86_64)\n"
+            "인텔 맥(macOS %s 이상 — 2014년형 MacBook Pro 처럼 OpenCore Legacy Patcher 로 Ventura 를 올린 맥 포함)은 "
+            "`%s` 를 받으십시오. 애플 실리콘 맥은 -intel 이 없는 DMG 입니다. 설정 · 수집물 폴더는 같습니다.\n"
+            % (info.get("LSMinimumSystemVersion") or "13.0", dmg_name))
+
+
+def intel_footer(app: Path, info: dict) -> str:
+    """인텔판 '빌드에 쓴 것' — 공식 Qt(universal) 를 쓰므로 판은 번들 안 QtCore 에서 읽는다."""
+    def out(cmd):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            return ((r.stdout or "") + (r.stderr or "")).strip()
+        except Exception:
+            return ""
+    try:   # 프레임워크의 Info.plist 는 Contents/ 가 아니라 Resources/ 에 있다(paths.info_plist 로는 못 읽는다)
+        with open(app / "Contents" / "Frameworks" / "QtCore.framework" / "Resources" / "Info.plist", "rb") as f:
+            qt = plistlib.load(f).get("CFBundleVersion")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        qt = None
+    chrome = paths.info_plist(app / "Contents" / "Resources" / "chromium" / "Chromium.app").get("CFBundleShortVersionString")
+    items = [
+        "Qt %s (공식)" % (qt or "?"),
+        "최소 macOS %s" % (info.get("LSMinimumSystemVersion") or "?"),
+        "캡처 Chrome %s" % (chrome or "?"),
+    ] + bundle_items(app, out)
+    return "인텔판(x86_64): " + " · ".join(items) + "\n"
 
 
 def main() -> int:
@@ -101,6 +199,8 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true", help="묻지 않는다 — 사용자가 이미 허락한 때만")
     ap.add_argument("--resume", action="store_true",
                     help="태그까지 나간 뒤 끊긴 판을 잇는다 — 태그가 지금 HEAD 를 가리킬 때만 · 이미 만든 DMG 를 쓴다")
+    ap.add_argument("--no-intel", action="store_true", help="build-x86_64/ 에 인텔판이 있어도 올리지 않는다")
+    ap.add_argument("--intel-notes", help="알림 글에 붙일 인텔판 안내(마크다운 파일 — 없으면 기본 안내 한 단락)")
     a = ap.parse_args()
 
     # ★ 절대 경로로 — 명령마다 작업 폴더가 달라(gh 는 저장소 뿌리에서) 상대 경로면 알림 글을 못 찾았다(r47 첫 시도)
@@ -160,12 +260,28 @@ def main() -> int:
     src_html, app_html = CH / "resources" / "html" / "index.html", app / "Contents" / "Resources" / "html" / "index.html"
     if app_html.exists() and src_html.read_bytes() != app_html.read_bytes():
         problems.append("빌드본 화면이 소스와 다릅니다 — 다시 빌드하십시오")
+    # ★ 인텔판 — build-x86_64/ 에 빌드본이 있으면 함께 낸다(--no-intel 이면 예전처럼 애플 실리콘판만)
+    intel = None if a.no_intel else find_intel_app()
+    intel_info = paths.info_plist(intel) if intel else {}
+    intel_extra = ""
+    if intel:
+        problems += intel_problems(intel, intel_info, want_bv, rnum.isdigit())
+        if a.intel_notes:
+            ip = Path(a.intel_notes).resolve()
+            if not ip.is_file():
+                problems.append("인텔판 안내 글이 없습니다: " + str(ip))
+            else:
+                intel_extra = ip.read_text("utf-8")
+        if (a.skip_dmg or a.resume) and not intel_dmg():
+            problems.append("인텔판 DMG(build-x86_64/*-intel.dmg)가 없습니다 — --skip-dmg 를 빼거나 --no-intel")
     run(["git", "fetch", "-q", "origin", branch])
     ahead = git("rev-list", "--count", "origin/%s..HEAD" % branch) or "?"
 
     print("판 내기 — %s" % title)
     print("  가지 %s @ %s · 올라가지 않은 커밋 %s개" % (branch, head, ahead))
     print("  태그 %s · 알림 글 %s (%d줄)" % (tag, paths.short(notes), len(notes.read_text("utf-8").splitlines())))
+    if intel:
+        print("  인텔판 %s (함께 올림 · 빼려면 --no-intel)" % paths.short(intel))
     for p in problems:
         print("  ✗ " + p)
     if problems:
@@ -176,11 +292,14 @@ def main() -> int:
         steps.append(("git push origin " + branch, ["git", "push", "origin", branch], True))
     if not a.skip_dmg and not a.resume:
         steps.append(("./make_dmg.sh", ["./make_dmg.sh"], False))
+        if intel:
+            steps.append(("./make_dmg.sh %s (인텔판)" % paths.short(intel), ["./make_dmg.sh", str(intel)], False))
     if not tag_exists:
         steps.append(("git tag -a %s -m '%s'" % (tag, title), ["git", "tag", "-a", tag, "-m", title], False))
     if not tag_pushed:
         steps.append(("git push origin " + tag, ["git", "push", "origin", tag], True))
-    steps.append(("gh release create %s <dmg> --title '%s' --notes-file <알림> --latest" % (tag, title), None, True))
+    steps.append(("gh release create %s <dmg>%s --title '%s' --notes-file <알림> --latest"
+                  % (tag, " <인텔 dmg>" if intel else "", title), None, True))
     print("  할 일:")
     for s, _, outward in steps:
         print("    %s %s" % ("↗" if outward else "·", s))
@@ -193,13 +312,24 @@ def main() -> int:
             print("멈춤 — 여기까지 한 것: 위 단계들")
             return 1
         if cmd is None:   # gh release
-            dmgs = sorted(glob.glob(str(CH / "build" / "*.dmg")), key=lambda p: Path(p).stat().st_mtime)
+            dmgs = arm_dmgs(CH / "build")
             if not dmgs:
                 print("DMG 가 없습니다")
                 return 1
+            assets = [dmgs[-1]]
+            body = notes.read_text("utf-8").rstrip()
+            footer = build_footer(app, info)
+            if intel:
+                idmg = intel_dmg()
+                if not idmg:
+                    print("인텔판 DMG 가 없습니다(build-x86_64/*-intel.dmg) — 빼려면 --no-intel")
+                    return 1
+                assets.append(idmg)
+                body += intel_section(intel_info, Path(idmg).name, intel_extra).rstrip()
+                footer += intel_footer(intel, intel_info)
             full = Path(str(notes) + ".with_build.md")
-            full.write_text(notes.read_text("utf-8").rstrip() + build_footer(app, info), "utf-8")
-            cmd = ["gh", "release", "create", tag, dmgs[-1], "--title", title, "--notes-file", str(full), "--latest"]
+            full.write_text(body + footer, "utf-8")
+            cmd = ["gh", "release", "create", tag] + assets + ["--title", title, "--notes-file", str(full), "--latest"]
         cwd = CH if cmd[0].startswith("./") else paths.REPO
         print("  … " + label)
         r = run(cmd, cwd=cwd)

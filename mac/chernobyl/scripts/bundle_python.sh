@@ -1,7 +1,9 @@
 #!/bin/bash
 # Bundle standalone Python 3.14 + packages into the app bundle
 # No system Python dependency — fully self-contained
-# Usage: bundle_python.sh <APP_BUNDLE_PATH>
+# Usage: bundle_python.sh <APP_BUNDLE_PATH> [arm64|x86_64]
+#   ★ 둘째 인자(아키텍처)는 인텔판(build-x86_64.sh → CMake HANISHIKI_PYTHON_ARCH=x86_64)만 넘긴다.
+#     비우면 arm64 — 애플 실리콘판은 예전과 한 글자도 다르지 않게 돈다.
 
 set -e
 
@@ -16,11 +18,32 @@ RESOURCES="$APP_BUNDLE/Contents/Resources"
 PYTHON_DIR="$RESOURCES/python_env"
 MARKER="$PYTHON_DIR/.bundled_ok"
 
+PY_ARCH="${2:-arm64}"
+
 # Standalone Python tarball (auto-downloaded on first build)
 TARBALL="$SCRIPT_DIR/python_standalone/cpython-3.14-aarch64-apple-darwin.tar.gz"
 DOWNLOAD_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20260320/cpython-3.14.3%2B20260320-aarch64-apple-darwin-install_only.tar.gz"
+case "$PY_ARCH" in
+    arm64|aarch64) ;;
+    x86_64)
+        # ★ 인텔판 — 미리 받아 둔 x86_64 tarball(python-build-standalone 3.14.3+20260320, minos 10.15)을 쓴다.
+        #   빌드 중에 받지 않는다: 없으면 멈추고 알린다(aarch64 주소로 받아 엉뚱한 아키텍처가 들어가지 않게).
+        TARBALL="${HANISHIKI_PYTHON_TARBALL:-$SCRIPT_DIR/../assets-x86_64/python_standalone/cpython-3.14-x86_64-apple-darwin.tar.gz}"
+        DOWNLOAD_URL=""
+        ;;
+    *)
+        echo "[bundle_python] 모르는 아키텍처: $PY_ARCH (arm64 · x86_64)"
+        exit 1
+        ;;
+esac
 
 # Check if already bundled and working
+if [ -f "$MARKER" ] && [ "$PY_ARCH" = "x86_64" ] \
+   && ! lipo -archs "$PYTHON_DIR/bin/python3" 2>/dev/null | grep -qw x86_64; then
+    # ★ 인텔판 번들에 다른 아키텍처의 파이썬이 남아 있으면(폴더를 옮겨 쓴 경우 등) 표지가 있어도 새로 깐다.
+    echo "[bundle_python] 번들 파이썬이 x86_64 가 아님 — 다시 깝니다"
+    rm -rf "$PYTHON_DIR"
+fi
 if [ -f "$MARKER" ]; then
     BUNDLED_PY="$PYTHON_DIR/bin/python3"
     if "$BUNDLED_PY" -c "import twikit; import httpx; import atproto; import browser_cookie3; import yt_dlp" 2>/dev/null; then
@@ -32,6 +55,11 @@ if [ -f "$MARKER" ]; then
 fi
 
 # Download tarball if not cached
+if [ ! -f "$TARBALL" ] && [ -z "$DOWNLOAD_URL" ]; then
+    echo "[bundle_python] ❌ $PY_ARCH 파이썬 tarball 이 없습니다: $TARBALL"
+    echo "   (인텔판은 빌드 중에 받지 않습니다 — assets-x86_64/python_standalone/ 에 미리 두십시오)"
+    exit 1
+fi
 if [ ! -f "$TARBALL" ]; then
     echo "[bundle_python] Downloading standalone Python 3.14..."
     mkdir -p "$(dirname "$TARBALL")"
@@ -63,7 +91,25 @@ echo "[bundle_python] Installing twikit, httpx, atproto, browser_cookie3..."
 REQ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/requirements.txt"
 if [ -f "$REQ" ]; then
     echo "[bundle_python] requirements.txt 로 고정 설치: $REQ"
+    if [ "$PY_ARCH" = "x86_64" ]; then
+        # ★ 인텔판 — x86_64 파이썬을 로제타 아래에서 돌려 pip 이 x86_64 wheel 을 고르게 한다(requirements 의
+        #   platform_machine == "x86_64" 표지도 이때 맞는다 → cryptography 48.0.1).
+        #   ★ 그런데 pip 은 wheel 의 macOS 하한을 '빌드하는 맥' 의 판(27)으로 견준다 — 그대로 두면 macosx_14_0_x86_64 같은
+        #     wheel 을 골라 Ventura(13) 에서 import 가 'built for macOS 14' 로 죽는다. pip 에는 --target 없이 이 판을 바꾸는
+        #     옵션이 없어서, 이 한 번의 pip 실행에서만 platform.mac_ver() 가 13.0 · x86_64 를 돌려주게 한다.
+        #     sdist 를 직접 지어야 하는 꾸러미도 13.0 · x86_64 로 짓게 한다(MACOSX_DEPLOYMENT_TARGET · ARCHFLAGS).
+        #     그래도 넘는 것은 build-x86_64.sh 의 정적 게이트(arch_gate.sh — minos ≤ 13.0)가 목록을 찍고 빌드를 세운다.
+        MACOSX_DEPLOYMENT_TARGET=13.0 ARCHFLAGS="-arch x86_64" \
+        arch -x86_64 "$BUNDLED_PY" -c '
+import platform, runpy, sys
+_mv = platform.mac_ver
+platform.mac_ver = lambda *a, **k: ("13.0", _mv()[1], "x86_64")
+sys.argv = ["pip"] + sys.argv[1:]
+runpy.run_module("pip", run_name="__main__", alter_sys=True)
+' install --quiet --no-cache-dir -r "$REQ" 2>&1 | tail -5
+    else
     "$BUNDLED_PY" -m pip install --quiet --no-cache-dir -r "$REQ" 2>&1 | tail -5
+    fi
 else
     echo "[bundle_python] ⚠ requirements.txt 없음 — 버전 미고정으로 설치(재현성 없음)"
     "$BUNDLED_PY" -m pip install --quiet --no-cache-dir twikit httpx atproto openpyxl Pillow browser_cookie3 yt-dlp 2>&1 | tail -5

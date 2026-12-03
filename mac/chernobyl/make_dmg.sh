@@ -4,6 +4,7 @@
 #
 #  사용:  ./make_dmg.sh [bundle.app]
 #         (인자 없으면 build/ 의 .app 을 자동으로 찾는다)
+#         ./make_dmg.sh build-x86_64/ハンイシキ.app   → 인텔판 build-x86_64/Hanishiki-<판>-intel.dmg
 #
 #  주의할 점들 — 전에 물린 적이 있는 것들이다:
 #   · 파일 이름은 ASCII 로만 만든다. 앱 표시 이름은 ハンイシキ 지만, GitHub 릴리즈
@@ -30,6 +31,20 @@ NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/In
 # 볼륨 이름(창 제목)은 보이는 것이므로 표시 이름을 쓴다.
 VOLNAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP/Contents/Info.plist" 2>/dev/null || echo "$NAME")"
 OUT="build/${NAME}-${VERSION}.dmg"
+# ★ 인텔판 — 실행 파일에 arm64 가 없고 x86_64 만 있으면 인텔판으로 본다(번들 자신이 말하게 — 폴더 이름에 기대지 않는다).
+#   이름 끝에 -intel 을 붙여 애플 실리콘판 DMG 와 이름이 겹치지 않게 하고(같은 릴리스에 둘 다 올라간다), 인텔판 빌드
+#   폴더(build-x86_64/)에 둔다. 애플 실리콘판은 위 OUT 그대로다.
+INTEL=0
+_archs="$(lipo -archs "$APP/Contents/MacOS/$NAME" 2>/dev/null || true)"
+case " $_archs " in
+    *" arm64 "*|*" arm64e "*) ;;
+    *" x86_64 "*) INTEL=1 ;;
+esac
+if [ "$INTEL" = "1" ]; then
+    OUT="build-x86_64/${NAME}-${VERSION}-intel.dmg"
+    mkdir -p build-x86_64
+    echo "=== 인텔판(x86_64) DMG ==="
+fi
 
 # ── 서명 확인 — 깨진 걸 담아 배포하지 않는다 ──────────────────────────────
 echo "=== 서명 확인 ==="
@@ -70,6 +85,10 @@ for _f in "$(dirname "$0")"/resources/dmg/*; do
     [ -e "$_f" ] || continue
     cp -p "$_f" "$STAGE/"
     case "$_f" in *.txt) sed -i '' "s/@@MINOS@@/$_minos/g" "$STAGE/$(basename "$_f")" ;; esac
+    # ★ 인텔판 안내문 — '애플 실리콘(arm64) 맥' 줄만 인텔 맥으로 바꾼다(애플 실리콘판 안내문은 그대로).
+    if [ "$INTEL" = "1" ]; then
+        case "$_f" in *.txt) sed -i '' "s/애플 실리콘(arm64) 맥/인텔(x86_64) 맥 — 애플 실리콘 맥은 -intel 이 없는 DMG 를 쓰십시오/" "$STAGE/$(basename "$_f")" ;; esac
+    fi
     case "$_f" in *.command) chmod +x "$STAGE/$(basename "$_f")" ;; esac
     echo "  동봉: $(basename "$_f")"
 done
@@ -85,7 +104,8 @@ echo "  동봉: $(basename "$_cert")"
 
 echo "=== DMG 만드는 중 ($OUT) ==="
 rm -f "$OUT"
-hdiutil create -volname "$VOLNAME $VERSION" \
+_vol="$VOLNAME $VERSION"; [ "$INTEL" = "1" ] && _vol="$_vol Intel"
+hdiutil create -volname "$_vol" \
                -srcfolder "$STAGE" \
                -ov -format UDZO \
                -quiet \

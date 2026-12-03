@@ -58,7 +58,11 @@ lxml==6.1.2
 
 # ── 브라우저 쿠키 추출(로그인 세션) ──────────────────────────────
 browser_cookie3==0.20.1
-cryptography==50.0.1
+# ★ cryptography 49 부터는 macOS x86_64(인텔 맥) wheel 이 없다 — 인텔판에서 50 을 고르면 Rust 로 소스를 지으려다 설치가 통째로 실패한다.
+#   그래서 인텔 맥(darwin · x86_64)만 48.0.1 로 묶는다. 윈도우(platform_machine=AMD64 · ARM64) · 애플 실리콘(arm64)은 예전 그대로 50.0.1.
+#   두 줄의 표지는 서로 정확히 반대라 어느 환경에서든 한 줄만 깔린다(akashi/tests/unit_intel_build.py 가 확인).
+cryptography==50.0.1; sys_platform != "darwin" or platform_machine != "x86_64"
+cryptography==48.0.1; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # ── 데몬 통신 ────────────────────────────────────────────────────
 websockets==17.1
