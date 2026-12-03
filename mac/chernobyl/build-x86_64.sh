@@ -118,6 +118,14 @@ if [ ! -f "$APPDIR/Contents/Resources/qt.conf" ]; then
   printf '[Paths]\nPlugins = PlugIns\nImports = Resources/qml\nQmlImports = Resources/qml\n' > "$APPDIR/Contents/Resources/qt.conf"
   echo "  qt.conf 를 두었습니다(macdeployqt 가 쓰지 않음)"
 fi
+# ★ 공식 Qt 설치에는 QtSerialPort 모듈이 없다(Homebrew Qt 에는 있다). macdeployqt 는 위치 플러그인 nmea(직렬 GPS 수신기용)를
+#   QtSerialPort 없이 실어 두고 ERROR 만 찍는다 — 받는 맥에서 그 플러그인을 고르면 'Library not loaded'. 맥북의 위치는
+#   CoreLocation 플러그인(libqtposition_cl)이 맡으니 nmea 는 뺀다. 나머지 빠진 의존은 아래 게이트(arch_gate.sh)가 잡는다.
+NMEA="$APPDIR/Contents/PlugIns/position/libqtposition_nmea.dylib"
+if [ -f "$NMEA" ] && [ ! -e "$FWDIR/QtSerialPort.framework" ]; then
+  rm -f "$NMEA"
+  echo "  위치 플러그인 nmea 제거(QtSerialPort 없음 · 위치는 CoreLocation 플러그인이 맡음)"
+fi
 
 # ★ 아래 세 덩어리(프레임워크 경로 · WebEngine 헬퍼 · 끊어진 링크)는 build.sh 와 같은 일이다 — 까닭은 build.sh 주석 참고.
 echo "=== Fixing framework paths ==="

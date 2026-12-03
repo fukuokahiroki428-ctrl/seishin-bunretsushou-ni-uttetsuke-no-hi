@@ -45,6 +45,10 @@ LC_LAZY_LOAD_DYLIB = 0x20
 LC_LOAD_UPWARD_DYLIB = 0x80000023
 LC_RPATH = 0x8000001C
 REF_CMDS = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_RPATH)
+# ★ 없으면 dyld 가 적재를 거부하는 의존(약한 의존 LC_LOAD_WEAK_DYLIB 은 없어도 뜬다) — 번들 안 의존 확인(dangling)이 본다
+STRONG_DEP_CMDS = (LC_LOAD_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB)
+# ★ 번들 안 의존을 확인할 자리 — macdeployqt 가 다루는 Qt 쪽. 파이썬 확장(Resources)은 제 이름이 @rpath/… 꼴이라 보지 않는다
+QT_SIDE = ("Contents/MacOS/", "Contents/Frameworks/", "Contents/PlugIns/")
 # ★ 빌드하는 맥의 자리 — 받는 맥(2014 MBP)에는 없고, 홈 경로는 공개 DMG 에 사용자 이름을 남긴다(arch_gate.sh 와 같은 앞머리)
 BUILD_HOST_PREFIXES = ("/opt/homebrew", "/usr/local/")
 
@@ -106,7 +110,8 @@ def _lc_str(cmds: bytes, p: int, size: int, end: str) -> str:
 
 
 def _thin(f, off: int):
-    """off 자리의 mach 머리 하나 → (이름, minos 글 또는 None, 의존 · rpath 글 묶음). 읽지 못하면 None."""
+    """off 자리의 mach 머리 하나 → (이름, minos 글 또는 None, 의존 · rpath 글 묶음, 강한 의존 묶음, rpath 묶음).
+    읽지 못하면 None. (앞 셋은 예전 모양 그대로 — 뒤 둘은 번들 안 의존 확인용)"""
     f.seek(off)
     head = f.read(32)
     if len(head) < 28 or head[:4] not in THIN_MAGICS:
@@ -116,11 +121,11 @@ def _thin(f, off: int):
     cputype, subtype, _ftype, ncmds, sizeofcmds = struct.unpack(end + "iIIII", head[4:24])
     hsize = 32 if is64 else 28
     if ncmds > 0x10000 or sizeofcmds > 0x1000000:          # 깨진 머리 — 엉뚱하게 큰 값을 읽지 않는다
-        return _cpu_name(cputype, subtype), None, ()
+        return _cpu_name(cputype, subtype), None, (), (), ()
     f.seek(off + hsize)
     cmds = f.read(sizeofcmds)
     minos, old = None, None
-    refs = []
+    refs, deps, rpaths = [], [], []
     p = 0
     for _ in range(ncmds):
         if p + 8 > len(cmds):
@@ -138,8 +143,12 @@ def _thin(f, off: int):
             t = _lc_str(cmds, p, size, end)
             if t:
                 refs.append(t)
+                if cmd == LC_RPATH:
+                    rpaths.append(t)
+                elif cmd in STRONG_DEP_CMDS:
+                    deps.append(t)
         p += size
-    return _cpu_name(cputype, subtype), (minos or old), tuple(refs)
+    return _cpu_name(cputype, subtype), (minos or old), tuple(refs), tuple(deps), tuple(rpaths)
 
 
 def slices(path) -> list:
@@ -148,7 +157,7 @@ def slices(path) -> list:
 
 
 def slices_full(path) -> list:
-    """slices 와 같되 슬라이스마다 의존 dylib · rpath 글도 [(이름, minos, (경로…))]."""
+    """slices 와 같되 슬라이스마다 의존 dylib · rpath 글도 [(이름, minos, (경로…), (강한 의존…), (rpath…))]."""
     try:
         with open(path, "rb") as f:
             magic = f.read(8)
@@ -229,12 +238,45 @@ def build_host_prefixes() -> tuple:
     return BUILD_HOST_PREFIXES + tuple(homes)
 
 
+def _at_path(p: str, ldir: str, edir: str) -> str:
+    if p.startswith("@loader_path"):
+        return ldir + p[len("@loader_path"):]
+    if p.startswith("@executable_path"):
+        return edir + p[len("@executable_path"):]
+    return p
+
+
+def missing_deps(app, f, slice_, main_rpaths=()) -> list:
+    """f 의 그 슬라이스가 가리키는 번들 안 의존(@rpath · @loader_path · @executable_path) 중 실제 파일이 없는 것.
+    @rpath 는 그 파일의 rpath + 앱 실행 파일의 rpath 로 찾는다(dyld 가 플러그인 dlopen 때 쓰는 줄). 시스템 자리는 보지 않는다
+    (공유 캐시라 파일이 없다). arch_gate.sh 의 missing_deps 와 같은 규칙."""
+    app = str(Path(app))
+    ldir = os.path.dirname(str(f))
+    edir = app + "/Contents/MacOS"
+    i = ldir.find("/Contents/MacOS", len(app))          # 번들 안 둘째 앱(QtWebEngineProcess.app)이면 그 앱의 MacOS
+    if i >= 0 and (ldir[i:] == "/Contents/MacOS" or ldir[i:].startswith("/Contents/MacOS/")):
+        edir = ldir[:i] + "/Contents/MacOS"
+    rps = tuple(slice_[4]) + tuple(main_rpaths)
+    gone = []
+    for d in slice_[3]:
+        if d.startswith("@rpath/"):
+            rest = d[len("@rpath/"):]
+            if not any(os.path.exists(os.path.join(_at_path(rp, ldir, edir), rest)) for rp in rps):
+                gone.append(d)
+        elif d.startswith(("@loader_path/", "@executable_path/")):
+            if not os.path.exists(_at_path(d, ldir, edir)):
+                gone.append(d)
+    return gone
+
+
 def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
     """번들 정적 게이트(갈래 A 의 arch_gate.sh — build-x86_64.sh 가 부르는 게이트 — 와 같은 규칙).
 
     missing  — want 슬라이스가 없는 파일 [(상대 경로, '담은 판들')] · want 가 x86_64 면 맨 x86_64 슬라이스만 친다
     too_new  — want 슬라이스의 minos 가 max_minos 를 넘는 파일 [(상대 경로, minos)]
     bad_path — (x86_64 판만) want 슬라이스의 의존 · rpath 가 빌드 맥 자리를 가리키는 파일 [(상대 경로, '경로들')]
+    dangling — (x86_64 판만) Qt 쪽(MacOS · Frameworks · PlugIns) 파일의 번들 안 강한 의존 중 실제로 없는 것 [(상대 경로, '의존들')]
+               (2026-12 공식 Qt 에 QtSerialPort 가 없어 nmea 위치 플러그인이 없는 프레임워크를 가리킨 채 실린 일)
     plist_min — Info.plist 의 LSMinimumSystemVersion(없으면 '') · plist_bad: 그 값이 max_minos 를 넘는가
     top      — want 슬라이스 minos 의 최대값(넘지 않았을 때 '모두 ≤' 를 보일 때)"""
     app = Path(app)
@@ -244,8 +286,12 @@ def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
     bad_pre = build_host_prefixes() if want.startswith("x86_64") else ()
     lim = ver_tuple(max_minos) if max_minos else None
     files = macho_files(app)
-    missing, too_new, bad_path = [], [], []
+    missing, too_new, bad_path, dangling = [], [], [], []
     top = None
+    main_rp = ()
+    if bad_pre:
+        exe = app / "Contents" / "MacOS" / (paths.info_plist(app).get("CFBundleExecutable") or app.stem)
+        main_rp = tuple(r for s in slices_full(exe) if s[0] in names for r in s[4])
     for p in files:
         ss = slices_full(p)
         rel = str(p.relative_to(app))
@@ -257,6 +303,10 @@ def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
             bad = sorted({r for s in hit for r in s[2] if r.startswith(bad_pre)})
             if bad:
                 bad_path.append((rel, " ".join(bad[:3])))
+            if rel.startswith(QT_SIDE):
+                gone = sorted({d for s in hit for d in missing_deps(app, p, s, main_rp)})
+                if gone:
+                    dangling.append((rel, " ".join(gone[:3])))
         mins = [s[1] for s in hit if s[1]]
         if not mins:
             continue
@@ -267,7 +317,8 @@ def check(app, want: str, max_minos=None, plist: bool = True) -> dict:
         if lim and ver_tuple(worst) > lim:
             too_new.append((rel, worst))
     pm = str(paths.info_plist(app).get("LSMinimumSystemVersion") or "") if plist else ""
-    return {"files": len(files), "missing": missing, "too_new": too_new, "bad_path": bad_path, "top": top or "",
+    return {"files": len(files), "missing": missing, "too_new": too_new, "bad_path": bad_path, "dangling": dangling,
+            "top": top or "",
             "plist_min": pm, "plist_bad": bool(plist and lim and pm and ver_tuple(pm) > lim)}
 
 

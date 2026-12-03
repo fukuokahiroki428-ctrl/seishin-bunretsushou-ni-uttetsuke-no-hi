@@ -183,6 +183,35 @@ def main() -> int:
         for n in ("qtrp", "brew", "usrlocal", "hx3"):
             os.remove(app / "Contents/Resources/tools" / n)
 
+        # 번들 안 의존 — 2026-12 첫 인텔 빌드: 공식 Qt 에 QtSerialPort 가 없어 nmea 위치 플러그인이 없는 프레임워크를 가리킴
+        put(app, "PlugIns/position/libqtposition_nmea.dylib", thin(X86, "13.0", refs=[
+            (arch.LC_RPATH, "@loader_path/../../Frameworks"),
+            (arch.LC_LOAD_DYLIB, "@rpath/QtCore.framework/Versions/A/QtCore"),                 # 있음 — 걸리면 안 됨
+            (arch.LC_LOAD_DYLIB, "@rpath/QtSerialPort.framework/Versions/A/QtSerialPort")]), 0o644)
+        put(app, "PlugIns/position/libqtposition_cl.dylib", thin(X86, "13.0", refs=[             # rpath 없이 앱의 rpath 로 찾음
+            (arch.LC_LOAD_DYLIB, "@rpath/QtCore.framework/Versions/A/QtCore"),
+            (arch.LC_LOAD_WEAK_DYLIB, "@rpath/QtNope.framework/Versions/A/QtNope"),             # 약한 의존 — 없어도 뜸
+            (arch.LC_LOAD_DYLIB, "/System/Library/Frameworks/CoreLocation.framework/CoreLocation")]), 0o644)
+        put(app, "Frameworks/libgone.dylib", thin(X86, "13.0", refs=[(arch.LC_LOAD_DYLIB, "@loader_path/libnothere.dylib")]), 0o644)
+        put(app, "Resources/python_env/lib/_rust.abi3.so", thin(X86, "11.0", refs=[                 # Resources — 보지 않음
+            (arch.LC_LOAD_DYLIB, "@rpath/libmissing.dylib")]), 0o644)
+        r = arch.check(app, "x86_64", "13.0")
+        ok("없는 의존 = nmea 의 QtSerialPort · @loader_path 하나(약한 의존 · 시스템 · Resources 는 아님)",
+           r["dangling"] == [("Contents/Frameworks/libgone.dylib", "@loader_path/libnothere.dylib"),
+                             ("Contents/PlugIns/position/libqtposition_nmea.dylib",
+                              "@rpath/QtSerialPort.framework/Versions/A/QtSerialPort")], r["dangling"])
+        lines = []
+        code = arch_gate.gate(app, "x86_64", "13.0", out=lines.append)
+        ok("게이트 — 없는 의존으로 걸림(종료 1)", code == 1 and sum(1 for ln in lines if "번들에 없는 의존" in ln) == 2,
+           " | ".join(lines))
+        put(app, "Frameworks/QtSerialPort.framework/Versions/A/QtSerialPort", thin(X86, "13.0"), 0o644)
+        put(app, "Frameworks/libnothere.dylib", thin(X86, "13.0"), 0o644)
+        ok("의존을 채우면 통과", arch.check(app, "x86_64", "13.0")["dangling"] == [])
+        for n in ("PlugIns/position/libqtposition_nmea.dylib", "PlugIns/position/libqtposition_cl.dylib",
+                  "Frameworks/libgone.dylib", "Frameworks/libnothere.dylib",
+                  "Frameworks/QtSerialPort.framework/Versions/A/QtSerialPort", "Resources/python_env/lib/_rust.abi3.so"):
+            os.remove(app / "Contents" / n)
+
         (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(
             {"CFBundleExecutable": "Hanishiki", "CFBundleIdentifier": "com.hanishiki.test", "LSMinimumSystemVersion": "14.0"}))
         r = arch.check(app, "x86_64", "13.0")

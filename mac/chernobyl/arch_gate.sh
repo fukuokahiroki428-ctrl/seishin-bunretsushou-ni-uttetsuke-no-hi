@@ -79,7 +79,47 @@ for p in sys.stdin.buffer.read().split(b"\0"):
 }
 
 HOME_REAL="$(cd ~ 2>/dev/null && pwd -P)"
-NMACHO=0; NOARCH=0; OVER=0; BADPATH=0; NOVER=0; FLOOR=""
+NMACHO=0; NOARCH=0; OVER=0; BADPATH=0; NOVER=0; DANGLE=0; FLOOR=""
+
+# ★ 번들 안을 가리키는 의존이 진짜 있는가 — Qt 쪽(MacOS · Frameworks · PlugIns)만. 2026-12 인텔판 첫 빌드에서 공식 Qt 에는
+#   QtSerialPort 모듈이 없어 position/libqtposition_nmea 가 없는 프레임워크를 가리킨 채 실렸다(macdeployqt 는 ERROR 를 찍고도
+#   0 으로 끝난다). 이 맥(Homebrew Qt 에는 있음)에서는 안 보이고, 받는 맥에서 그 플러그인을 고를 때만 'Library not loaded' 가 된다.
+#   약한 의존(LC_LOAD_WEAK_DYLIB)은 없어도 뜨므로 보지 않는다. 시스템 자리(/System · /usr/lib)는 공유 캐시라 파일로 볼 수 없다.
+#   파이썬 확장(Resources)은 제 이름이 @rpath/… 꼴이라 macdeployqt 가 ERROR 를 찍지만 의존이 아니다 — 여기서 보지 않는다.
+MAIN_EXE_DIR="$APP/Contents/MacOS"
+MAIN_EXE="$MAIN_EXE_DIR/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null)"
+MAIN_RPATHS="$(otool -arch "$ARCH" -l "$MAIN_EXE" 2>/dev/null | awk '/cmd LC_RPATH/{r=1} r && /^ *path /{print $2; r=0}')"
+# @loader_path · @executable_path 를 실제 자리로(실행 파일 자리는 그 파일을 품은 가장 가까운 *.app/Contents/MacOS — 보통 앱 자신)
+at_path() {
+    local p="$1" ldir="$2" edir="$MAIN_EXE_DIR"
+    case "$ldir" in */Contents/MacOS|*/Contents/MacOS/*) edir="${ldir%%/Contents/MacOS*}/Contents/MacOS" ;; esac
+    case "$p" in
+        @loader_path*)     printf '%s' "$ldir${p#@loader_path}" ;;
+        @executable_path*) printf '%s' "$edir${p#@executable_path}" ;;
+        *)                 printf '%s' "$p" ;;
+    esac
+}
+missing_deps() {
+    local f="$1" ldir lc deps rps dep rest rp ok
+    ldir="$(dirname "$f")"
+    lc="$(otool -arch "$ARCH" -l "$f" 2>/dev/null)"
+    deps="$(awk '/cmd LC_(LOAD_DYLIB|REEXPORT_DYLIB|LOAD_UPWARD_DYLIB|LAZY_LOAD_DYLIB)$/{d=1} d && /^ *name /{print $2; d=0}' <<<"$lc")"
+    rps="$(awk '/cmd LC_RPATH/{r=1} r && /^ *path /{print $2; r=0}' <<<"$lc")"
+    while IFS= read -r dep; do
+        case "$dep" in
+            ""|/System/*|/usr/lib/*) continue ;;
+            @rpath/*)
+                rest="${dep#@rpath/}"; ok=0
+                while IFS= read -r rp; do
+                    [ -z "$rp" ] && continue
+                    [ -e "$(at_path "$rp" "$ldir")/$rest" ] && { ok=1; break; }
+                done <<<"$rps"$'\n'"$MAIN_RPATHS"
+                [ "$ok" = 1 ] || printf '%s ' "$dep" ;;
+            @loader_path/*|@executable_path/*)
+                [ -e "$(at_path "$dep" "$ldir")" ] || printf '%s ' "$dep" ;;
+        esac
+    done <<<"$deps"
+}
 echo "=== 정적 게이트: 모든 실행 파일이 $ARCH 를 품고 minos ≤ $MAXV 인지 ($(basename "$APP")) ==="
 while IFS= read -r -d '' f; do
     A="$(lipo -archs "$f" 2>/dev/null)" || continue
@@ -109,6 +149,13 @@ while IFS= read -r -d '' f; do
     if [ -n "$bad" ]; then
         echo "  ✗ $rel: 빌드 맥의 경로를 가리킴 — $bad"; BADPATH=$((BADPATH + 1))
     fi
+    case "$rel" in
+        Contents/MacOS/*|Contents/Frameworks/*|Contents/PlugIns/*)
+            gone="$(missing_deps "$f")"
+            if [ -n "$gone" ]; then
+                echo "  ✗ $rel: 번들에 없는 의존 — $gone"; DANGLE=$((DANGLE + 1))
+            fi ;;
+    esac
 done < <(macho_files)
 
 [ -n "${ARCH_GATE_FLOOR_OUT:-}" ] && printf '%s\n' "$FLOOR" > "$ARCH_GATE_FLOOR_OUT"
@@ -118,9 +165,9 @@ if [ "$NMACHO" -eq 0 ]; then
     echo "✗ 실행 파일을 하나도 찾지 못했습니다 — 번들이 비었습니다"
     exit 1
 fi
-if [ $((NOARCH + OVER + BADPATH)) -gt 0 ]; then
-    echo "✗ 게이트 실패 — $ARCH 없음 ${NOARCH}개 · minos 초과 ${OVER}개 · 빌드 맥 경로 ${BADPATH}개"
+if [ $((NOARCH + OVER + BADPATH + DANGLE)) -gt 0 ]; then
+    echo "✗ 게이트 실패 — $ARCH 없음 ${NOARCH}개 · minos 초과 ${OVER}개 · 빌드 맥 경로 ${BADPATH}개 · 없는 의존 ${DANGLE}개"
     exit 1
 fi
-echo "  ✓ 모두 $ARCH · minos ≤ $MAXV · 빌드 맥 경로 없음"
+echo "  ✓ 모두 $ARCH · minos ≤ $MAXV · 빌드 맥 경로 없음 · 번들 안 의존 모두 있음"
 exit 0

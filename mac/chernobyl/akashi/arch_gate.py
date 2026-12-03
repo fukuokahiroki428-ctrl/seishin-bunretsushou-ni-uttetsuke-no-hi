@@ -48,20 +48,25 @@ def gate(app: Path, want: str, minos, plist: bool = True, limit: int = 40, out=p
         out("  ✗ %s: 빌드 맥의 경로를 가리킴 — %s" % (rel, bp))
     if len(r["bad_path"]) > limit:
         out("  … 빌드 맥 경로 %d개 더" % (len(r["bad_path"]) - limit))
+    for rel, dg in r["dangling"][:limit]:
+        out("  ✗ %s: 번들에 없는 의존 — %s" % (rel, dg))
+    if len(r["dangling"]) > limit:
+        out("  … 없는 의존 %d개 더" % (len(r["dangling"]) - limit))
     if r["plist_bad"]:
         out("  ✗ Info.plist LSMinimumSystemVersion %s > %s — 그 macOS 에서 열리지 않습니다" % (r["plist_min"], minos))
-    bad = len(r["missing"]) + len(r["too_new"]) + len(r["bad_path"]) + (1 if r["plist_bad"] else 0)
+    bad = len(r["missing"]) + len(r["too_new"]) + len(r["bad_path"]) + len(r["dangling"]) + (1 if r["plist_bad"] else 0)
     if not r["files"]:
         out("✗ 실행 파일을 하나도 찾지 못했습니다 — 번들이 비었습니다")
         return 1
     if bad:
-        out("✗ 걸린 것 %d개 — %s 없음 %d · minos 넘음 %d · 빌드 맥 경로 %d%s"
-            % (bad, want, len(r["missing"]), len(r["too_new"]), len(r["bad_path"]), " · Info.plist" if r["plist_bad"] else ""))
+        out("✗ 걸린 것 %d개 — %s 없음 %d · minos 넘음 %d · 빌드 맥 경로 %d · 없는 의존 %d%s"
+            % (bad, want, len(r["missing"]), len(r["too_new"]), len(r["bad_path"]), len(r["dangling"]),
+               " · Info.plist" if r["plist_bad"] else ""))
         return 1
     out("  실행 파일 %d 개 모두 %s%s%s%s" % (r["files"], want,
         (" · minos 최대 %s" % r["top"]) if (minos and r["top"]) else "",
         (" · Info.plist 최소 %s" % r["plist_min"]) if (minos and r["plist_min"]) else "",
-        " · 빌드 맥 경로 없음" if want.startswith("x86_64") else ""))
+        " · 빌드 맥 경로 없음 · 번들 안 의존 모두 있음" if want.startswith("x86_64") else ""))
     return 0
 
 

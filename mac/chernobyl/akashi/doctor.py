@@ -176,6 +176,10 @@ def check_intel_arch(app: Path, rep: Report) -> None:
     bp = ["%s(%s)" % m for m in r["bad_path"]]
     rep.add("OK" if not bp else "FAIL", "빌드 맥 경로(의존 · rpath)",
             "없음" if not bp else "가리키는 것(인텔 맥에 없는 자리): " + ", ".join(bp[:6]))
+    # ★ Qt 쪽 파일이 번들에 없는 프레임워크를 가리키는가 — 공식 Qt 에 없는 모듈(QtSerialPort 등)을 macdeployqt 가 ERROR 만 찍고 넘긴 꼴
+    dg = ["%s(%s)" % m for m in r["dangling"]]
+    rep.add("OK" if not dg else "FAIL", "번들 안 의존(Qt 쪽)",
+            "모두 있음" if not dg else "없는 것을 가리킴(그 기능에서 Library not loaded): " + ", ".join(dg[:6]))
     pm = r["plist_min"]
     rep.add("FAIL" if r["plist_bad"] else ("OK" if pm else "WARN"), "Info.plist 최소 macOS",
             ("%s — Ventura 에서 열리지 않습니다" % pm) if r["plist_bad"] else (pm or "LSMinimumSystemVersion 없음"))
