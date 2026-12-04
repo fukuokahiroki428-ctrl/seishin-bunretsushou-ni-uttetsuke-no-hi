@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib import paths  # noqa: E402
+from lib import arch, paths  # noqa: E402
 
 CH = paths.CHERNOBYL
 INTEL_DIR = CH / "build-x86_64"
@@ -148,7 +148,8 @@ def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
     who = run(["codesign", "-dvv", str(app)])
     if "Signature=adhoc" in (who.stderr or "") + (who.stdout or ""):
         p.append("인텔판이 ad-hoc 서명입니다")
-    archs = run(["lipo", "-archs", str(paths.exe_of(app))]).stdout.split()
+    # ★ lipo 가 아니라 파일 머리로(lib/arch) — lipo 는 CLT 껍데기라 CLT 가 깨지면 빈 값이다(make_dmg.sh 와 같은 까닭)
+    archs = [s[0] for s in arch.slices(paths.exe_of(app))]
     if "x86_64" not in archs:
         p.append("인텔판 실행 파일에 x86_64 가 없습니다(%s)" % (" ".join(archs) or "?"))
     if ver_tuple(info.get("LSMinimumSystemVersion") or "99") > INTEL_MINOS_MAX:
@@ -156,6 +157,37 @@ def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
     src_html, app_html = CH / "resources" / "html" / "index.html", app / "Contents" / "Resources" / "html" / "index.html"
     if app_html.exists() and src_html.read_bytes() != app_html.read_bytes():
         p.append("인텔판 화면이 소스와 다릅니다 — 다시 빌드하십시오")
+    return p
+
+
+def dmg_problems(dmg: str, want_edition: str, want_bv: str, check_bv: bool) -> list:
+    """올리기 직전 — DMG 를 읽기 전용으로 붙여 안에 든 앱이 그 자리의 판(arm64 · x86_64)과 낼 판 번호인지 본다.
+    ★ 파일 이름 · 날짜로만 고르면, 깨진 CLT 로 make_dmg.sh 가 인텔 앱을 애플 실리콘 이름으로 담았거나(2026-12 검토) 지난 판의
+      -intel.dmg 가 남아 있을 때 그대로 올라간다. 안을 직접 본다(hdiutil · 파일 머리 — CLT 없이)."""
+    import tempfile
+    p = []
+    dmg = str(Path(dmg).resolve())          # run() 은 저장소 맨 위에서 돈다 — 상대 경로면 엉뚱한 자리를 본다
+    mnt = tempfile.mkdtemp(prefix="hanishiki-dmgcheck-")
+    r = run(["hdiutil", "attach", dmg, "-nobrowse", "-readonly", "-noverify", "-quiet", "-mountpoint", mnt])
+    if r.returncode != 0:
+        return ["%s 를 열지 못했습니다(%s)" % (Path(dmg).name, (r.stderr or "").strip()[-120:])]
+    try:
+        apps = [c for c in sorted(Path(mnt).glob("*.app")) if paths.is_our_app(c)]
+        if not apps:
+            p.append("%s 안에 앱이 없습니다" % Path(dmg).name)
+        else:
+            ed = arch.edition(apps[0])
+            if ed != want_edition:
+                p.append("%s 안의 앱이 %s 판입니다(%s 이어야 함) — make_dmg.sh 를 다시 하십시오" % (Path(dmg).name, ed or "?", want_edition))
+            bv = str(paths.info_plist(apps[0]).get("CFBundleVersion") or "")
+            if check_bv and bv != want_bv:
+                p.append("%s 안의 앱 판 번호 %s 가 낼 판(%s)과 다릅니다 — 지난 DMG 입니다" % (Path(dmg).name, bv or "?", want_bv))
+    finally:
+        run(["hdiutil", "detach", mnt, "-quiet"])
+        try:
+            Path(mnt).rmdir()
+        except OSError:
+            pass
     return p
 
 
@@ -332,6 +364,14 @@ def main() -> int:
                 assets.append(idmg)
                 body += intel_section(intel_info, Path(idmg).name, intel_extra).rstrip()
                 footer += intel_footer(intel, intel_info)
+            bad = dmg_problems(assets[0], "arm64", want_bv, rnum.isdigit())
+            if intel:
+                bad += dmg_problems(assets[1], "x86_64", want_bv, rnum.isdigit())
+            if bad:
+                for b in bad:
+                    print("  ✗ " + b)
+                print("멈춤 — 올리지 않았습니다")
+                return 1
             full = Path(str(notes) + ".with_build.md")
             full.write_text(body + footer, "utf-8")
             cmd = ["gh", "release", "create", tag] + assets + ["--title", title, "--notes-file", str(full), "--latest"]

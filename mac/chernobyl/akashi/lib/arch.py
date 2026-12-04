@@ -44,7 +44,10 @@ LC_REEXPORT_DYLIB = 0x8000001F
 LC_LAZY_LOAD_DYLIB = 0x20
 LC_LOAD_UPWARD_DYLIB = 0x80000023
 LC_RPATH = 0x8000001C
-REF_CMDS = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_RPATH)
+LC_ID_DYLIB = 0xD
+# ★ 제 이름(LC_ID_DYLIB)도 넣는다 — arch_gate.sh 의 otool -L 은 dylib 의 제 이름을 첫 줄에 찍어 빌드 맥 경로 검사에 넣는다
+#   (홈 경로면 공개 DMG 에 사용자 이름이 남는다). 의존 확인(STRONG_DEP_CMDS · rpath)에는 들어가지 않는다(검토 2026-12).
+REF_CMDS = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_RPATH, LC_ID_DYLIB)
 # ★ 없으면 dyld 가 적재를 거부하는 의존(약한 의존 LC_LOAD_WEAK_DYLIB 은 없어도 뜬다) — 번들 안 의존 확인(dangling)이 본다
 STRONG_DEP_CMDS = (LC_LOAD_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB)
 # ★ 번들 안 의존을 확인할 자리 — macdeployqt 가 다루는 Qt 쪽. 파이썬 확장(Resources)은 제 이름이 @rpath/… 꼴이라 보지 않는다

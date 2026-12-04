@@ -183,6 +183,16 @@ def main() -> int:
         for n in ("qtrp", "brew", "usrlocal", "hx3"):
             os.remove(app / "Contents/Resources/tools" / n)
 
+        # 제 이름(LC_ID_DYLIB)이 빌드 맥 자리면 걸린다(arch_gate.sh 의 otool -L 과 같게) · @rpath 제 이름은 깨끗 · 없는 의존으로는 안 침
+        put(app, "Frameworks/libhomeid.dylib", thin(X86, "13.0", refs=[(arch.LC_ID_DYLIB, "/usr/local/lib/libhomeid.1.dylib")]), 0o644)
+        put(app, "Frameworks/librpid.dylib", thin(X86, "13.0", refs=[(arch.LC_ID_DYLIB, "@rpath/librpid.dylib")]), 0o644)
+        r = arch.check(app, "x86_64", "13.0")
+        ok("제 이름이 /usr/local 이면 빌드 맥 경로 · @rpath 제 이름은 아님 · 없는 의존 아님",
+           r["bad_path"] == [("Contents/Frameworks/libhomeid.dylib", "/usr/local/lib/libhomeid.1.dylib")] and r["dangling"] == [],
+           (r["bad_path"], r["dangling"]))
+        os.remove(app / "Contents/Frameworks/libhomeid.dylib")
+        os.remove(app / "Contents/Frameworks/librpid.dylib")
+
         # 번들 안 의존 — 2026-12 첫 인텔 빌드: 공식 Qt 에 QtSerialPort 가 없어 nmea 위치 플러그인이 없는 프레임워크를 가리킴
         put(app, "PlugIns/position/libqtposition_nmea.dylib", thin(X86, "13.0", refs=[
             (arch.LC_RPATH, "@loader_path/../../Frameworks"),

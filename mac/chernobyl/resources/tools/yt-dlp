@@ -19,9 +19,13 @@ export PYTHONDONTWRITEBYTECODE=1
 #   Application Support/*/pypkgs 라서 우리 앱이 아닌 다른 앱 폴더까지 잡았고,
 #   옛 이름(カメラ·Chernobyl·Predormition) 의 낡은 꾸러미가 지금 것을 가릴 수 있었다.
 #   → 아래 python_env 탐색과 같은 규칙(갱신 시각 역순)으로 '하나만' 고른다.
+# ★ 인텔 맥(x86_64)에서는 인텔판의 덧씌우기(pypkgs_x86_64)만 본다 — 애플 실리콘 맥에서 옮겨 온 pypkgs 는 arm64 전용 모듈이라
+#   x86_64 파이썬이 불러오지 못한다(Common.cpp userPyOverlayDir 과 같은 규칙). 애플 실리콘 맥은 예전 그대로.
+_OVN=pypkgs
+[ "$(uname -m 2>/dev/null)" = "x86_64" ] && _OVN=pypkgs_x86_64
 if [ -z "$PYTHONPATH" ]; then
-  _OV="$(ls -1dt "$HOME/Library/Application Support"/*/pypkgs \
-                 "$HOME/Library/Application Support"/Miyo/*/pypkgs 2>/dev/null | head -1)"
+  _OV="$(ls -1dt "$HOME/Library/Application Support"/*/"$_OVN" \
+                 "$HOME/Library/Application Support"/Miyo/*/"$_OVN" 2>/dev/null | head -1)"
   if [ -n "$_OV" ] && [ -d "$_OV" ]; then
     PYTHONPATH="$_OV"
     export PYTHONPATH

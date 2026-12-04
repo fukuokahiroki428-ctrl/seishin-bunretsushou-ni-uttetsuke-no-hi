@@ -34,12 +34,19 @@ OUT="build/${NAME}-${VERSION}.dmg"
 # ★ 인텔판 — 실행 파일에 arm64 가 없고 x86_64 만 있으면 인텔판으로 본다(번들 자신이 말하게 — 폴더 이름에 기대지 않는다).
 #   이름 끝에 -intel 을 붙여 애플 실리콘판 DMG 와 이름이 겹치지 않게 하고(같은 릴리스에 둘 다 올라간다), 인텔판 빌드
 #   폴더(build-x86_64/)에 둔다. 애플 실리콘판은 위 OUT 그대로다.
+#   ★ lipo 가 아니라 /usr/bin/file 로 본다 — lipo 는 개발자 도구(CLT)의 껍데기라, 큰 macOS 갱신 뒤 CLT 가 깨지면(codesign_app.sh
+#     머리 주석) 빈 값을 돌려준다. 예전엔 그때 애플 실리콘판으로 넘겨짚어 build/ 의 애플 실리콘 DMG 를 지우고 인텔 앱을 그 이름으로
+#     담았다(검토 2026-12). 읽지 못하면 만들지 않는다 — 넘겨짚지 않는다.
 INTEL=0
-_archs="$(lipo -archs "$APP/Contents/MacOS/$NAME" 2>/dev/null || true)"
-case " $_archs " in
-    *" arm64 "*|*" arm64e "*) ;;
-    *" x86_64 "*) INTEL=1 ;;
-esac
+_info="$(/usr/bin/file -b "$APP/Contents/MacOS/$NAME" 2>/dev/null || true)"
+HAS_ARM=0; HAS_X86=0
+printf '%s' "$_info" | grep -Eq 'arm64e?' && HAS_ARM=1
+printf '%s' "$_info" | grep -q 'x86_64' && HAS_X86=1
+if [ "$HAS_ARM$HAS_X86" = "00" ]; then
+    echo "❌ 실행 파일의 아키텍처를 읽지 못했습니다(${_info:-빈 값}) — DMG 를 만들지 않습니다"
+    exit 1
+fi
+[ "$HAS_ARM" = "0" ] && INTEL=1
 if [ "$INTEL" = "1" ]; then
     OUT="build-x86_64/${NAME}-${VERSION}-intel.dmg"
     mkdir -p build-x86_64
@@ -88,6 +95,27 @@ for _f in "$(dirname "$0")"/resources/dmg/*; do
     # ★ 인텔판 안내문 — '애플 실리콘(arm64) 맥' 줄만 인텔 맥으로 바꾼다(애플 실리콘판 안내문은 그대로).
     if [ "$INTEL" = "1" ]; then
         case "$_f" in *.txt) sed -i '' "s/애플 실리콘(arm64) 맥/인텔(x86_64) 맥 — 애플 실리콘 맥은 -intel 이 없는 DMG 를 쓰십시오/" "$STAGE/$(basename "$_f")" ;; esac
+        # ★ 인텔 맥(OpenCore Legacy Patcher 로 Ventura 를 올린 옛 맥) 전용 안내 — 본 창이 검을 때 켜는 길(main.cpp 의 표시 파일)과
+        #   Ventura 에서 여는 법. 화면이 검으면 앱 안의 설정에 손이 닿지 않으니 DMG 안내문에 둔다.
+        #   ★ 파일 이름(한글 — NFC/NFD 가 갈릴 수 있다)이 아니라 안내문 안의 '필요한 환경' 머리로 고른다.
+        case "$_f" in *.txt) grep -q '필요한 환경' "$STAGE/$(basename "$_f")" && cat >> "$STAGE/$(basename "$_f")" <<'INTELNOTE'
+
+
+인텔 맥(OpenCore Legacy Patcher) 참고
+────────────────────────────────────────────────────────
+· macOS 13 Ventura 에서는 2번 대신 ハンイシキ 를 "오른쪽 클릭 → 열기 → 열기" 로도
+  처음 한 번 열 수 있습니다.
+
+· 본 창이 검게 나오거나 깜빡이면(그래픽 루트 패치가 덜 된 맥) 앱을 끄고 터미널에서
+      mkdir -p ~/Library/Application\ Support/Hanishiki
+      touch ~/Library/Application\ Support/Hanishiki/software_render
+  를 한 뒤 다시 켜십시오. GPU 없이 그립니다(조금 느립니다).
+  되돌리려면 그 software_render 파일을 지우십시오.
+
+· 애플 실리콘 맥에서 "데이터 백업·복원.command" 로 자료를 옮겨 와도 됩니다.
+  파이썬 꾸러미는 인텔판이 따로(pypkgs_x86_64) 받아 씁니다.
+INTELNOTE
+        ;; esac
     fi
     case "$_f" in *.command) chmod +x "$STAGE/$(basename "$_f")" ;; esac
     echo "  동봉: $(basename "$_f")"
@@ -103,6 +131,14 @@ chmod +x "$STAGE/$(basename "$_cert")"
 echo "  동봉: $(basename "$_cert")"
 
 echo "=== DMG 만드는 중 ($OUT) ==="
+# ★ 둘째 울타리 — arm64 가 없는 번들은 무슨 일이 있어도 build/ 의 애플 실리콘 DMG 자리에 쓰지 않는다
+case "$OUT" in
+    build/*)
+        if [ "$HAS_ARM" != "1" ]; then
+            echo "❌ arm64 가 없는 앱을 애플 실리콘판 DMG 자리($OUT)에 쓰려 했습니다 — 멈춥니다"
+            exit 1
+        fi ;;
+esac
 rm -f "$OUT"
 _vol="$VOLNAME $VERSION"; [ "$INTEL" = "1" ] && _vol="$_vol Intel"
 hdiutil create -volname "$_vol" \

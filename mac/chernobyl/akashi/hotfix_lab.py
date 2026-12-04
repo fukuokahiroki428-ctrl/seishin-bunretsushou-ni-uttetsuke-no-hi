@@ -1098,6 +1098,11 @@ class LabRun:
                             "  끄고 다시: python3 akashi/iso.py stop --port %d  (또는 이 공구에 --replace)"
                             % (st.get("pid"), base or "기본 · 공개 저장소", self.a.port))
             self.say("  다른 주소로 떠 있던 격리 사본을 끕니다(--replace)")
+            # ★ 다시 띄울 때 같은 판으로 — iso.py start 는 --app · AKASHI_ISO_APP 이 없으면 build/ 의 애플 실리콘판을 복제한다.
+            #   인텔판 사본(iso.py start --intel)을 바꿔 띄우면 실험실이 모르는 새 arm64 판을 시험했다(검토 2026-12).
+            src = st.get("source") or ""
+            if not os.environ.get("AKASHI_ISO_APP") and src and paths.is_our_app(src):
+                os.environ["AKASHI_ISO_APP"] = str(Path(src).resolve())
             if not self.stop_iso():
                 raise Fatal("격리 사본을 끄지 못했습니다")
             self.notes.append("원래 떠 있던 격리 사본(다른 고침 주소)은 껐습니다 — 필요하면 iso.py start 로 다시")
@@ -1919,14 +1924,17 @@ def cmd_clean(a) -> int:
 # ── 입구 ─────────────────────────────────────────────────────────────────────
 def main() -> int:
     # ★ 빈 AKASHI_PORT 에 int("") 로 --help 까지 넘어졌다 — 글로 넘기면 argparse 가 type=int 로 바꾸고 틀리면 종료 2
-    port_default = os.environ.get("AKASHI_PORT") or 9334
+    port_default = os.environ.get("AKASHI_PORT") or None     # 없으면 아래에서 9334 · --intel 이면 9354(iso.INTEL_PORT)
     ap = argparse.ArgumentParser(
         description="고침 꾸러미 실험실 — 서명·바꿔치기·판 번호를 격리 사본에 먹여 앱이 약속대로 받거나 버리는지 본다.",
         epilog="사용자의 앱에는 붙지 않습니다 — 격리 사본(iso.py)에만.\n"
                "종료 코드: 0 모두 뜻대로 · 1 어긋난 것 있음 · 2 돌릴 수 없음",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=port_default,
-                    help="격리 사본의 CDP 포트 (기본 9334 · 환경 변수 AKASHI_PORT)")
+                    help="격리 사본의 CDP 포트 (기본 9334 · --intel 이면 %d · 환경 변수 AKASHI_PORT)" % iso.INTEL_PORT)
+    ap.add_argument("--intel", action="store_true",
+                    help="인텔판(build-x86_64/ 의 앱)을 로제타 사본으로 — 기본 포트 %d (inspect_all · run_all 의 --intel 과 같다)" % iso.INTEL_PORT)
+    ap.add_argument("--app", help="build/ 대신 이 앱 번들로 사본을 띄운다")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="{run,build,serve,verify,selftest,clean}")
 
     r = sub.add_parser("run", help="시나리오를 격리 사본에 차례로 먹여 본다(사본이 없으면 띄우고 끝나면 끈다)",
@@ -1968,6 +1976,16 @@ def main() -> int:
     for p in (r, b, s):
         p.add_argument("--port", type=int, default=argparse.SUPPRESS, help="격리 사본의 CDP 포트")
     a = ap.parse_args()
+    # ★ --intel · --app — 사본을 띄우는 iso.py 와 앱을 고르는 app_for 가 같은 번들을 보게 AKASHI_ISO_APP 으로 넘긴다
+    if a.app or a.intel:
+        pick = Path(a.app).resolve() if a.app else paths.find_build_app("x86_64")
+        if pick is None or not paths.is_our_app(pick):
+            print("돌릴 수 없음 — %s" % ("한이시키 번들이 아닙니다: " + str(a.app) if a.app
+                                         else "인텔판 빌드가 없습니다(mac/chernobyl 에서 ./build-x86_64.sh)"))
+            return 2
+        os.environ["AKASHI_ISO_APP"] = str(pick)
+    if a.port is None:
+        a.port = iso.INTEL_PORT if (a.intel or (a.app and arch.edition(Path(a.app)) == "x86_64")) else 9334
     return {"run": cmd_run, "build": cmd_build, "serve": cmd_serve, "verify": cmd_verify,
             "selftest": cmd_selftest, "clean": cmd_clean}[a.cmd](a)
 

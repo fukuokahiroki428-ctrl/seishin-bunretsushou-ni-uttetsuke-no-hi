@@ -157,7 +157,10 @@ def main() -> int:
         check("3c 불러지지 않으면 — 옛 환경으로 되돌린다", "기존 복원" in st, st)
         check("3c 옛 환경이 제자리에 · .new · .old 가 남지 않음", mark.exists() and real_py.exists() and not new.exists() and not old.exists())
 
-        overlay = C.ISO / "home" / "Library" / "Application Support" / "Hanishiki" / "pypkgs"
+        # ★ 인텔판의 덧씌우기는 pypkgs_x86_64(Common.cpp userPyOverlayDir) — 그 판이 실제로 PYTHONPATH 에 올리는 폴더를 만든다
+        from lib import arch as _arch
+        _ovname = "pypkgs_x86_64" if _arch.edition(res.parent.parent) == "x86_64" else "pypkgs"
+        overlay = C.ISO / "home" / "Library" / "Application Support" / "Hanishiki" / _ovname
         overlay.mkdir(parents=True, exist_ok=True)
         piplog = work / "pip_env.log"
         piplog.unlink(missing_ok=True)

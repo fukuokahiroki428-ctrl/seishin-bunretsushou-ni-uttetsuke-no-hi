@@ -10,6 +10,8 @@
    cryptography 50 을 막고, 맞지 않는 표지 줄은 '무시' 로 지나간다. 날 경로는 pip 가 빈칸에서 쪼갠다(그래서 주소로 넘긴다).
    pip 는 이 기계의 파이썬으로 시험 폴더에 만든 venv 의 것(--no-index · --dry-run — 아무것도 받지도 깔지도 않는다).
 ③ 소스 모양 — objc_msgSend_stret 과 PIP_CONSTRAINT 는 x86_64 에서만 컴파일된다(애플 실리콘판 그대로).
+④ 검토 2026-12 — codesign_app.sh 를 가짜 도구로 돌려 인증서 없는 맥에서 시험 서명(창)이 없는지 · SelfRepair 가 못 한 재서명을
+   기억하는지 · make_dmg 가 lipo 없이 판을 가르고 못 읽으면 멈추는지 · release 가 올리기 전 DMG 안을 보는지.
 """
 from __future__ import annotations
 
@@ -88,6 +90,45 @@ def self_test_guarded() -> None:
     check(guarded("#ifndef __x86_64__\n#else\nX\n#endif\n", "X", g), "guarded: #ifndef … #else 는 통과")
 
 
+def reseal_behaviour() -> None:
+    """codesign_app.sh 를 가짜 security · codesign · xcode-select · sw_vers 로 돌려 본다(진짜 서명은 하지 않는다).
+    ★ 인텔 맥(Ventura · 개발자 도구 없음 · 인증서 없음)에서 켤 때마다 시험 서명이 codesign_allocate 껍데기를 불러
+      '도구 설치' 창을 띄웠다(검토 2026-12) — 인증서가 없으면 codesign --force 를 한 번도 부르지 않아야 한다."""
+    import tempfile
+    script = CHERNOBYL / "codesign_app.sh"
+    with tempfile.TemporaryDirectory(prefix="akashi-reseal-") as td:
+        t = Path(td)
+        app = t / "X.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "x").write_text("#!/bin/sh\n")
+        fake = t / "bin"
+        fake.mkdir()
+        calls = t / "calls.log"
+
+        def tool(name: str, body: str) -> None:
+            f = fake / name
+            f.write_text("#!/bin/sh\necho \"%s $*\" >> '%s'\n%s\n" % (name, calls, body))
+            f.chmod(0o755)
+
+        def run(ids: bool, osver: str) -> tuple:
+            calls.write_text("")
+            tool("security", 'echo \'  1) %s\'' % ('ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Apple Development: x (Y)"' if ids else '')
+                 + "\necho '     %d valid identities found'" % (1 if ids else 0))
+            tool("codesign", 'case "$*" in *-dvv*) echo "TeamIdentifier=TEAM123" >&2 ;; esac\nexit 1')
+            tool("xcode-select", "exit 2")
+            tool("sw_vers", "echo %s" % osver)
+            r = subprocess.run(["/bin/bash", str(script), str(t / "X.app")], capture_output=True, text=True,
+                               env=dict(os.environ, PATH="%s:/usr/bin:/bin:/usr/sbin:/sbin" % fake), timeout=60)
+            return r.returncode, calls.read_text()
+
+        rc, log = run(False, "13.7.8")
+        check(rc == 3 and "codesign --force" not in log, "codesign_app: 인증서 없음 · 팀 서명 번들 → 3 · 시험 서명 없음 (%d)" % rc)
+        rc, log = run(True, "13.7.8")
+        check(rc == 4 and "codesign --force" not in log, "codesign_app: Ventura · 도구 없음 → 4 · 시험 서명 없음(창 없음) (%d)" % rc)
+        rc, log = run(True, "27.2")
+        check(rc == 4 and "codesign --force -s -" in log, "codesign_app: macOS 27 · 도구 없음 → 예전처럼 시험 서명해 본다 (%d)" % rc)
+
+
 def main() -> int:
     from pip._vendor.packaging.markers import Marker  # pip 에 딸린 것 — 따로 깔 것 없음
     from pip._vendor.packaging.requirements import Requirement
@@ -159,6 +200,24 @@ def main() -> int:
     check("--software-render" in mn and guarded(mn, "--software-render", "__x86_64__"),
           "main: GPU 없이 그리기 스위치는 x86_64 에서만(애플 실리콘판 그대로)")
     check('qputenv("HANISHIKI_SOFTWARE_RENDER"' not in mn, "main: 자식에게 표시 변수를 새로 걸지 않는다")
+    check(guarded(cm, '"/pypkgs_x86_64"', "__x86_64__"), "Common: 인텔판 덧씌우기는 pypkgs_x86_64(x86_64 에서만 — 애플 실리콘판 그대로)")
+
+    print("④ 검토 2026-12 — 서명 복구 · DMG")
+    reseal_behaviour()
+    sr = (CHERNOBYL / "src/utils/SelfRepair.h").read_text(encoding="utf-8")
+    i_skip, i_check = sr.find("skipSeal = f.open"), sr.find("Common::checkAppSeal(&sealWhy)")
+    check(0 <= i_skip < i_check and "if (!app.isEmpty() && !skipSeal)" in sr,
+          "SelfRepair: 지난번 '이 맥에서는 못 함' 이 그대로면 --deep 검사 · 재서명을 건너뛴다")
+    check("Common::resealAppBundle(&serr)" in sr and "reseal_skip.txt" in sr, "SelfRepair: 못 한 재서명을 기억한다")
+    check("cs.exitCode() == 3" in cm, "Common: 인증서 없음(3)이면 두 번째 --deep 검사 없이 돌아온다")
+    dmg = (CHERNOBYL / "make_dmg.sh").read_text(encoding="utf-8")
+    code = "\n".join(l for l in dmg.splitlines() if not l.lstrip().startswith("#"))
+    check("lipo" not in code and "/usr/bin/file -b" in code, "make_dmg: 판 가르기는 /usr/bin/file(CLT 껍데기 lipo 아님)")
+    check("DMG 를 만들지 않습니다" in code and code.find('HAS_ARM" != "1"') < code.find('rm -f "$OUT"'),
+          "make_dmg: 판을 못 읽으면 멈추고 · arm64 없는 앱은 build/ 에 쓰지 않는다(지우기 전에)")
+    rel = (CHERNOBYL / "akashi/release.py").read_text(encoding="utf-8")
+    check(rel.find("dmg_problems(assets[0]") < rel.find('cmd = ["gh", "release", "create"'),
+          "release: 올리기 전에 DMG 안의 앱 판 · 판 번호를 본다")
 
     print("통과" if not fails else "실패 %d" % len(fails))
     return 1 if fails else 0

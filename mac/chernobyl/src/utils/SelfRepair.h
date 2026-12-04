@@ -32,6 +32,7 @@
 // ═════════════════════════════════════════════════════════════════════════
 
 #include <QAtomicInt>
+#include <QCryptographicHash>
 #include <QMutex>
 #include <functional>
 #include <QCoreApplication>
@@ -1110,6 +1111,29 @@ inline QString updatePackagesIfDue(const QString &python, bool allowNetwork,
     return out;
 }
 
+#ifdef Q_OS_MACOS
+// ★ 서명 복구가 이 맥에서는 될 수 없던 것을 기억할 열쇠 — 판 · 봉인 파일(CodeResources) 시각 · 서명 인증서 목록 · 개발자 도구 자리.
+//   인텔판은 늘 빌드한 맥이 아닌 맥(2014 MacBook Pro)에서 돈다 — 거기엔 서명 인증서가 없어, 파이썬 업그레이드 등으로 봉인이
+//   한 번 깨지면 다시 서명할 길이 없다. 예전엔 켤 때마다 1.2GB 번들을 --deep --strict 로 검사하고(느린 2코어) 재서명을 띄웠고,
+//   Ventura 에 개발자 도구가 없으면 그 재서명의 시험 서명이 '도구 설치' 창을 켤 때마다 띄웠다(검토 2026-12). 인증서가 만료된
+//   애플 실리콘 맥(2027-01-17)도 같다. 이 넷 중 하나라도 바뀌면(새 판 · 직접 다시 서명 · 인증서를 들임 · 도구를 깜) 다시 본다.
+inline QString resealSkipKey(const QString &app)
+{
+    const QFileInfo cr(app + "/Contents/_CodeSignature/CodeResources");
+    QProcess ids;
+    ids.start("/usr/bin/security", {"find-identity", "-v", "-p", "codesigning"});
+    ids.waitForFinished(10000);
+    QProcess dev;
+    dev.start("/usr/bin/xcode-select", {"-p"});      // 창을 띄우지 않는다(codesign_app.sh 머리 주석)
+    dev.waitForFinished(5000);
+    const QByteArray h = QCryptographicHash::hash(ids.readAllStandardOutput() + '\n' + dev.readAllStandardOutput(),
+                                                  QCryptographicHash::Sha1).toHex().left(16);
+    return Common::appBuildVersion() + QLatin1Char(':')
+         + QString::number(cr.exists() ? cr.lastModified().toSecsSinceEpoch() : 0) + QLatin1Char(':')
+         + QString::fromLatin1(h);
+}
+#endif
+
 // 새 판으로 바뀐 뒤 처음 켤 때 — 덧씌운 꾸러미(pypkgs)를 이 판의 번들 위에서 새로 맞춘다.
 //   덧씌우기는 PYTHONPATH 맨 앞이라, 앱을 새 판으로 바꿔 번들에 더 새 모듈이 들어와도 몇 달 전에 덧씌운 옛 판이 계속 이겼다
 //   (업데이트했는데 고친 것이 되돌아온 것처럼 보인다 — 장기 지원 점검). 골라 걷으면 남은 것끼리 의존 판이 어긋날 수 있어,
@@ -1644,7 +1668,17 @@ inline QString runStartupMaintenance()
     //   재서명은 번들에 동봉한 codesign_app.sh(빌드가 쓰는 그 스크립트)가 한다.
     {
         const QString app = Common::appBundlePath();
+        const QString skipFile = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/selfrepair/reseal_skip.txt";
+        const QString skipKey = app.isEmpty() ? QString() : resealSkipKey(app);
+        bool skipSeal = false;
         if (!app.isEmpty()) {
+            QFile f(skipFile);
+            skipSeal = f.open(QIODevice::ReadOnly) && QString::fromUtf8(f.readAll()).trimmed() == skipKey;
+        }
+        if (skipSeal)
+            report += "[SEAL] ⚠️ 지난 검사에서 서명 봉인이 깨져 있었고, 이 맥에서는 다시 서명할 수 없었습니다(서명 인증서 · 개발자 도구 없음).\n"
+                      "       앱은 계속 쓸 수 있습니다. 인증서를 들이거나 ハンイシキ_개발자인증.command(DMG)로 직접 서명하면 다시 봅니다.\n";
+        if (!app.isEmpty() && !skipSeal) {
             // ★ 판정은 Common::checkAppSeal 이 한다 — 다른 데서 Finder 로 복사해 붙은 표시는 그 자리에서
             //   지우고, iCloud 폴더라 시스템이 붙여 지울 수 없는 표시만 남았으면 '서명은 맞음' 으로 본다.
             //   예전엔 엄격 검사가 실패하면 무조건 다시 서명했다. 문서 폴더(iCloud)에 둔 앱은 그 표시가
@@ -1652,6 +1686,7 @@ inline QString runStartupMaintenance()
             //   그동안 실행 중인 앱 안을 고쳐 썼다(실측 2026-09-30 보고서).
             QString sealWhy;
             const Common::SealState seal = Common::checkAppSeal(&sealWhy);
+            if (seal != Common::SealState::Broken) QFile::remove(skipFile);   // 맞으면 지난 '못 함' 기록은 쓸모없다
             if (seal == Common::SealState::OkFinderDetritus)
                 report += "[SEAL] 서명은 맞습니다 — 앱이 iCloud 로 동기화되는 폴더(문서·데스크탑)에 있어 앱 폴더에\n"
                           "       Finder 표시가 붙고, 엄격 검사만 그것에 걸립니다. 다시 서명하지 않습니다.\n"
@@ -1668,7 +1703,17 @@ inline QString runStartupMaintenance()
                 report += "[SEAL] 코드 서명 봉인이 깨져 있습니다 — 자동 복구를 시도합니다"
                           " (1분쯤 걸립니다 — 끄지 마십시오)…\n";
                 QString serr;
-                if (Common::resealAppBundle(&serr)) {
+                const bool resealed = Common::resealAppBundle(&serr);
+                // ★ 이 맥에서는 될 수 없는 실패(인증서 없음 · 개발자 도구 없음)면 열쇠를 적어 다음부터 검사 · 재서명을 건너뛴다
+                if (!resealed && (serr.contains(QStringLiteral("쓸 수 있는 서명 인증서가 없습니다"))
+                                  || serr.contains(QStringLiteral("Xcode 명령줄 도구가 없거나")))) {
+                    QDir().mkpath(QFileInfo(skipFile).absolutePath());
+                    QFile f(skipFile);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        f.write(resealSkipKey(app).toUtf8());    // 실패한 시도가 봉인 파일을 바꿨을 수 있어 다시 셈한다
+                }
+                if (resealed) {
+                    QFile::remove(skipFile);
                     report += "[SEAL] ✅ 서명 복구 완료.\n";
                     // ★ 어떤 신원으로 다시 서명했는지 확인해 알린다.
                     //   인증서가 만료되면 codesign_app.sh 는 조용히 ad-hoc 으로 떨어진다.

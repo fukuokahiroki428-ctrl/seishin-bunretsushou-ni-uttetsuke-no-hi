@@ -1446,6 +1446,13 @@ bool resealAppBundle(QString *err)
         if (err) *err = QStringLiteral("Xcode 명령줄 도구가 없거나 macOS 업데이트로 깨졌습니다 — 터미널에서 'xcode-select --install' 을 한 뒤 다시 켜십시오");
         return false;
     }
+    if (cs.exitCode() == 3) {
+        // codesign_app.sh: 쓸 수 있는 서명 인증서가 없다(만료 · 이 맥에 없음 — 인텔판은 늘 빌드한 맥이 아닌 맥에서 돈다). 서명을
+        //   하나도 하지 않고 끝났으니 아래의 두 번째 --deep 검사(Finder 표시 갈래)는 할 까닭이 없다 — 느린 맥에서 1분을 아낀다.
+        //   스크립트가 표준 출력에 적은 까닭을 그대로 넘긴다(SelfRepair 가 '쓸 수 있는 서명 인증서가 없습니다' 로 가른다).
+        if (err) *err = QString::fromUtf8(cs.readAllStandardOutput()).right(400);
+        return false;
+    }
     if (cs.exitCode() != 0) {
         // ★ 스크립트는 마지막에 엄격 검사를 한다. iCloud 폴더의 앱은 서명은 다 됐어도 앱 폴더의
         //   Finder 표시 때문에 거기서만 걸린다(checkAppSeal 설명) — 그것이면 서명은 된 것이다.
@@ -1696,8 +1703,18 @@ QStringList bundledRequirements(bool stripPins)
 //     않으므로 봉인이 유지되고, 덧씌운 것을 지우면 즉시 원래 판으로 돌아온다.
 QString userPyOverlayDir()
 {
+    // ★ 인텔판은 따로 둔다(pypkgs_x86_64). 자료 폴더는 두 판이 같아서('데이터 백업·복원.command' 로 애플 실리콘 맥의 자료를
+    //   옮겨 오면) arm64 전용으로 컴파일된 모듈(pydantic_core · _cffi_backend · lz4 · cryptography 50 …)이 PYTHONPATH 맨 앞에
+    //   서서 번들의 x86_64 모듈을 가렸다 — atproto · browser_cookie3 가 'incompatible architecture' 로 죽고, 오프라인이면
+    //   새로 맞추기(refreshOverlayForNewBuild)도 미뤄진다(검토 2026-12). 판마다 폴더가 다르면 네트워크 없이 바로 옳다.
+    //   애플 실리콘판은 예전 이름 그대로다.
+#if defined(Q_OS_MACOS) && defined(__x86_64__)
+    const QString d = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                      + "/pypkgs_x86_64";
+#else
     const QString d = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                       + "/pypkgs";
+#endif
     QDir().mkpath(d);
     return d;
 }

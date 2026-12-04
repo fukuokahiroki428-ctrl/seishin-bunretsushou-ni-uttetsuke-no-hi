@@ -13,25 +13,6 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ENTITLEMENTS="${ENTITLEMENTS:-$SCRIPT_DIR/hanishiki.entitlements}"
 
-# ★ codesign 은 Xcode 명령줄 도구의 codesign_allocate 를 쓴다(/usr/bin 의 것은 그쪽으로 넘기는 껍데기다). 큰 macOS 업데이트 뒤엔
-#   명령줄 도구가 깨져 있기 일쑤고('invalid active developer path'), DMG 로 설치한 맥에는 아예 없을 수 있다 — 그러면 서명마다
-#   실패해 '왜' 를 알 수 없었고, 껍데기가 '도구 설치' 창을 띄우기도 했다. 먼저 본다(xcode-select -p 는 창을 띄우지 않는다).
-#   없으면 4 로 끝낸다 — 앱(resealAppBundle)이 이 값을 보고 알맞은 안내를 한다.
-#   ★ 파일이 없다고 바로 그만두지 않는다 — macOS 27 의 codesign 은 codesign_allocate 없이도 서명한다(검토 r54: 개발자 도구 자리가
-#     깨진 맥에서 실측). r53 은 여기서 4 로 끝내 명령줄 도구가 없는 맥에서 앱의 서명 복구(resealAppBundle)를 막았다.
-#     파일 검사는 빠른 길로만 쓰고, 실패하면 임시 폴더의 작은 실행 파일을 임시 서명해 보고 그것도 안 될 때만 4 로 끝낸다.
-_DEV="$(xcode-select -p 2>/dev/null || true)"
-if [ -z "$_DEV" ] || { [ ! -x "$_DEV/usr/bin/codesign_allocate" ] && [ ! -x "$_DEV/Toolchains/XcodeDefault.xctoolchain/usr/bin/codesign_allocate" ]; }; then
-    _PD="$(mktemp -d -t hanishiki_csprobe 2>/dev/null || true)"
-    if [ -z "$_PD" ] || ! { cp /usr/bin/true "$_PD/p" 2>/dev/null && codesign --force -s - "$_PD/p" >/dev/null 2>&1; }; then
-        [ -n "$_PD" ] && rm -rf "$_PD"
-        echo "✗ Xcode 명령줄 도구가 없거나 macOS 업데이트로 깨졌습니다 — 서명할 수 없습니다."
-        echo "   터미널에서:  xcode-select --install   (설치가 끝난 뒤 다시 하십시오)"
-        exit 4
-    fi
-    rm -rf "$_PD"
-fi
-
 # ─────────────────────────────────────────────────────────────────────────────
 # 서명 ID 선택 (우선순위)
 #   1) Developer ID Application — 배포+공증 가능(Gatekeeper 통과). 하드닝 런타임+entitlements 적용.
@@ -73,6 +54,36 @@ if [ "$SIGN_ID" = "-" ] && [ "${ALLOW_ADHOC:-0}" != "1" ]; then
         echo "[codesign]    (그 파일로 임시 서명을 고르면 됩니다 — 스크립트로 일부러 ad-hoc 이면 ALLOW_ADHOC=1)"
         exit 3
     fi
+fi
+
+# ★ codesign 은 Xcode 명령줄 도구의 codesign_allocate 를 쓴다(/usr/bin 의 것은 그쪽으로 넘기는 껍데기다). 큰 macOS 업데이트 뒤엔
+#   명령줄 도구가 깨져 있기 일쑤고('invalid active developer path'), DMG 로 설치한 맥에는 아예 없을 수 있다 — 그러면 서명마다
+#   실패해 '왜' 를 알 수 없었고, 껍데기가 '도구 설치' 창을 띄우기도 했다. 먼저 본다(xcode-select -p 는 창을 띄우지 않는다).
+#   없으면 4 로 끝낸다 — 앱(resealAppBundle)이 이 값을 보고 알맞은 안내를 한다.
+#   ★ 파일이 없다고 바로 그만두지 않는다 — macOS 27 의 codesign 은 codesign_allocate 없이도 서명한다(검토 r54: 개발자 도구 자리가
+#     깨진 맥에서 실측). r53 은 여기서 4 로 끝내 명령줄 도구가 없는 맥에서 앱의 서명 복구(resealAppBundle)를 막았다.
+#     파일 검사는 빠른 길로만 쓰고, 실패하면 임시 폴더의 작은 실행 파일을 임시 서명해 보고 그것도 안 될 때만 4 로 끝낸다.
+#   ★ 이 확인은 인증서 고르기 · '팀 서명을 ad-hoc 으로 바꾸지 않음(3)' 뒤에 둔다 — 서명할 인증서가 없으면 codesign 을 한 번도
+#     부르지 않고 3 으로 끝난다. 예전엔 앞에 있어, 인증서가 없는 인텔 맥(Ventura · 개발자 도구 없음)에서 켤 때마다 시험 서명이
+#     껍데기를 불러 '도구 설치' 창을 띄웠다(검토 2026-12). (security find-identity · codesign -dvv 는 codesign_allocate 를 안 쓴다)
+#   ★ macOS 26 보다 옛 판(인텔판의 Ventura 13 등)은 시험 서명을 하지 않는다 — 그 판의 codesign 은 codesign_allocate 껍데기를
+#     부르고, 도구가 없으면 그것이 창을 띄운다. 도구 자리가 없으면 바로 4 로 끝낸다. 26 · 27 은 예전처럼 시험해 본다.
+_DEV="$(xcode-select -p 2>/dev/null || true)"
+_OSMAJ="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+if [ -z "$_DEV" ] || { [ ! -x "$_DEV/usr/bin/codesign_allocate" ] && [ ! -x "$_DEV/Toolchains/XcodeDefault.xctoolchain/usr/bin/codesign_allocate" ]; }; then
+    if [ -n "$_OSMAJ" ] && [ "$_OSMAJ" -lt 26 ] 2>/dev/null; then
+        echo "✗ Xcode 명령줄 도구가 없거나 macOS 업데이트로 깨졌습니다 — 서명할 수 없습니다."
+        echo "   터미널에서:  xcode-select --install   (설치가 끝난 뒤 다시 하십시오)"
+        exit 4
+    fi
+    _PD="$(mktemp -d -t hanishiki_csprobe 2>/dev/null || true)"
+    if [ -z "$_PD" ] || ! { cp /usr/bin/true "$_PD/p" 2>/dev/null && codesign --force -s - "$_PD/p" >/dev/null 2>&1; }; then
+        [ -n "$_PD" ] && rm -rf "$_PD"
+        echo "✗ Xcode 명령줄 도구가 없거나 macOS 업데이트로 깨졌습니다 — 서명할 수 없습니다."
+        echo "   터미널에서:  xcode-select --install   (설치가 끝난 뒤 다시 하십시오)"
+        exit 4
+    fi
+    rm -rf "$_PD"
 fi
 case "$SIGN_NAME" in
     "Developer ID Application:"*) IS_DEVID=1; echo "[codesign] Using Developer ID: $SIGN_NAME" ;;
