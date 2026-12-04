@@ -129,6 +129,211 @@ def reseal_behaviour() -> None:
         check(rc == 4 and "codesign --force -s -" in log, "codesign_app: macOS 27 · 도구 없음 → 예전처럼 시험 서명해 본다 (%d)" % rc)
 
 
+def restore_behaviour() -> None:
+    """데이터 백업·복원.command 의 복원을 가짜 홈에서 돌린다(검토 r58).
+    ★ /Volumes 를 훑지 않게 그 자리를 시험 폴더로 바꾼 사본을 돌린다(바깥 디스크를 건드리지 않는다)."""
+    import shutil
+    import tempfile
+    src = (CHERNOBYL / "resources/dmg/데이터 백업·복원.command").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="akashi-restore-") as td:
+        t = Path(td)
+        body = src.replace("/Volumes/*", str(t / "vols") + "/*").replace('"/Applications"/*.app', str(t / "noapps") + "/*.app")
+        check("/Volumes" not in body, "복원 시험: 사본은 /Volumes 를 보지 않는다")
+        (t / "r.sh").write_text(body, encoding="utf-8")
+        home = t / "home"
+        sup = home / "Library" / "Application Support"
+
+        def setup() -> None:
+            shutil.rmtree(home, ignore_errors=True)
+            (home / ".Trash").mkdir(parents=True)
+            sup.mkdir(parents=True)
+            d = home / "Desktop" / "ハンイシキ_백업_1" / "데이터"
+            (d / "llm").mkdir(parents=True)
+            (d / "hanishiki_config.json").write_text("{}")
+            (t / "vols").mkdir(exist_ok=True)
+
+        def run() -> str:
+            r = subprocess.run(["/bin/bash", str(t / "r.sh")], input="2\n1\ny\n", capture_output=True, text=True,
+                               env=dict(os.environ, HOME=str(home)), timeout=60)
+            return r.stdout + r.stderr
+
+        setup()
+        out = run()
+        check((sup / "Hanishiki" / "hanishiki_config.json").exists() and "복원 완료" in out,
+              "복원: 앱을 한 번도 켜지 않은 맥(자료 폴더 없음) → 새 위치에 바로 들어간다")
+        setup()
+        (sup / "Hanishiki").mkdir()
+        run()
+        check((sup / "Hanishiki" / "hanishiki_config.json").exists() and not (sup / "Hanishiki" / "데이터").exists(),
+              "복원: 빈 자료 폴더가 있어도 한 단계 밑('데이터/')에 넣지 않는다")
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "software_render").write_text("")
+        (sup / "Hanishiki" / "old.txt").write_text("x")
+        run()
+        check((sup / "Hanishiki" / "software_render").exists() and not (sup / "Hanishiki" / "old.txt").exists()
+              and any(p.name.startswith("Hanishiki_교체전_") for p in (home / ".Trash").iterdir()),
+              "복원: 지금 것은 휴지통으로 · software_render 는 이 맥의 것을 남긴다")
+
+
+def relocate_behaviour() -> None:
+    """bundle_python.sh 의 relocate_shebangs — 빌드 맥 경로가 든 첫 줄을 옮겨도 되는 꼴로 바꾸고, 그대로 돈다(검토 r58)."""
+    import tempfile
+    sh = (CHERNOBYL / "scripts/bundle_python.sh").read_text(encoding="utf-8")
+    m = re.search(r"^RELOC_L2=.*?^}\n", sh, re.S | re.M)
+    check(m is not None, "bundle_python: relocate_shebangs 가 있다")
+    if not m:
+        return
+    check(sh.count("relocate_shebangs\n") >= 2, "bundle_python: 새로 깔 때 · 이미 깔린 번들(일찍 끝나는 길) 모두에서 부른다")
+    with tempfile.TemporaryDirectory(prefix="akashi-reloc-") as td:
+        t = Path(td)
+        b = t / "python_env" / "bin"
+        b.mkdir(parents=True)
+        (b / "python3").symlink_to(sys.executable)
+        (b / "tool").write_text("#!/Users/someone/x/build/Hanishiki.app/Contents/Resources/python_env/bin/python3\n"
+                                "import sys\nprint('ran', sys.argv[1])\n")
+        (b / "tool").chmod(0o755)
+        (b / "pip").write_text("#!/bin/sh\n'''exec' \"$(dirname -- \"$0\")/python3\" \"$0\" \"$@\"\n' '''\nprint('pip')\n")
+        pip_before = (b / "pip").read_text()
+        (t / "go.sh").write_text('PYTHON_DIR="$1"\n' + m.group(0) + "relocate_shebangs\nrelocate_shebangs\n")
+        subprocess.run(["/bin/bash", str(t / "go.sh"), str(t / "python_env")], capture_output=True, text=True, timeout=30)
+        first = (b / "tool").read_text().splitlines()[0]
+        check(first == "#!/bin/sh" and "/Users/" not in (b / "tool").read_text(), "relocate: 빌드 맥 경로가 없어진다")
+        r = subprocess.run([str(b / "tool"), "ok"], capture_output=True, text=True, timeout=30)
+        check(r.stdout.strip() == "ran ok", "relocate: 바꾼 스크립트가 옆의 python3 로 돈다 (%r)" % (r.stdout + r.stderr)[-120:])
+        check((b / "pip").read_text() == pip_before and os.access(b / "tool", os.X_OK),
+              "relocate: 이미 옮겨도 되는 것은 그대로 · 실행 권한 유지 · 두 번 해도 같다")
+
+
+def gate_paren_behaviour() -> None:
+    """arch_gate.sh — 'Helper (GPU)' 처럼 괄호로 끝나는 파일도 빌드 맥 경로 검사를 받는가(검토 r58).
+    작은 x86_64 실행 파일 둘을 직접 짓는다 — 하나는 LC_RPATH 로 /opt/homebrew/lib 를 가리킨다(파일만 읽고 돌리지 않는다)."""
+    import shutil
+    import tempfile
+    if not shutil.which("clang"):
+        print("  건너뜀 — clang 이 없다")
+        return
+    with tempfile.TemporaryDirectory(prefix="akashi-gate-") as td:
+        t = Path(td)
+        app = t / "G.app"
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        (app / "Contents" / "Resources" / "c").mkdir(parents=True)
+        (t / "m.c").write_text("int main(void){return 0;}\n")
+        (app / "Contents" / "Info.plist").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+            "<key>CFBundleExecutable</key><string>G</string></dict></plist>")
+        cc = ["clang", "-arch", "x86_64", "-mmacosx-version-min=13.0", str(t / "m.c"), "-o"]
+        a = subprocess.run(cc + [str(app / "Contents" / "MacOS" / "G")], capture_output=True, text=True, timeout=120)
+        b = subprocess.run(cc + [str(app / "Contents" / "Resources" / "c" / "Helper (GPU)"), "-Wl,-rpath,/opt/homebrew/lib"],
+                           capture_output=True, text=True, timeout=120)
+        if a.returncode or b.returncode:
+            check(False, "arch_gate 시험 빌드: " + (a.stderr + b.stderr)[-300:])
+            return
+        r = subprocess.run(["/bin/bash", str(CHERNOBYL / "arch_gate.sh"), str(app), "x86_64", "99.0"],
+                           capture_output=True, text=True, timeout=120)
+        out = r.stdout + r.stderr
+        check(r.returncode != 0 and "Helper (GPU): 빌드 맥의 경로를 가리킴" in out and "빌드 맥 경로 1개" in out,
+              "arch_gate: 괄호로 끝나는 파일도 빌드 맥 경로를 잡는다 (%d)" % r.returncode)
+
+
+def nested_sign_behaviour() -> None:
+    """codesign_app.sh — Resources 안 Chrome 꼴 번들(앱 › 프레임워크 › Helper (GPU).app)을 안쪽부터 서명하고,
+    STRICT_SIGN=1 이면 그 번들까지 따로 검증한다(검토 r58 — r58 후보 인텔판의 Chrome 이 서명 없이 --deep 을 통과했다).
+    임시 서명(ALLOW_ADHOC=1)으로만 — 인증서 · 네트워크를 쓰지 않는다."""
+    import shutil
+    import tempfile
+
+    def plist(path: Path, exe: str, ident: str, kind: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+                        "<key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>%s</string>"
+                        "<key>CFBundlePackageType</key><string>%s</string></dict></plist>" % (exe, ident, kind))
+
+    def exe(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile("/usr/bin/true", path)  # copy2 는 시스템 파일의 보호 표시(chflags)까지 옮기려다 실패한다
+        path.chmod(0o755)
+        subprocess.run(["codesign", "--remove-signature", str(path)], capture_output=True, timeout=30)
+
+    with tempfile.TemporaryDirectory(prefix="akashi-nested-") as td:
+        app = Path(td) / "N.app"
+        plist(app / "Contents" / "Info.plist", "N", "t.akashi.n", "APPL")
+        exe(app / "Contents" / "MacOS" / "N")
+        c = app / "Contents" / "Resources" / "chromium" / "C.app"
+        plist(c / "Contents" / "Info.plist", "C", "t.akashi.c", "APPL")
+        exe(c / "Contents" / "MacOS" / "C")
+        fw = c / "Contents" / "Frameworks" / "F.framework"
+        va = fw / "Versions" / "A"
+        exe(va / "F")
+        plist(va / "Resources" / "Info.plist", "F", "t.akashi.f", "FMWK")
+        h = va / "Helpers" / "H (GPU).app"
+        plist(h / "Contents" / "Info.plist", "H (GPU)", "t.akashi.h", "APPL")
+        exe(h / "Contents" / "MacOS" / "H (GPU)")
+        (fw / "Versions" / "Current").symlink_to("A")
+        for n in ("F", "Resources", "Helpers"):
+            (fw / n).symlink_to("Versions/Current/" + n)
+        r = subprocess.run(["/bin/bash", str(CHERNOBYL / "codesign_app.sh"), str(app)], capture_output=True, text=True,
+                           env=dict(os.environ, SIGN_ID="-", ALLOW_ADHOC="1", STRICT_SIGN="1"), timeout=300)
+        out = r.stdout + r.stderr
+        ok_c = subprocess.run(["codesign", "--verify", "--strict", str(c)], capture_output=True, timeout=60).returncode == 0
+        ok_h = subprocess.run(["codesign", "--verify", "--strict", str(h)], capture_output=True, timeout=60).returncode == 0
+        check(r.returncode == 0 and ok_c and ok_h and "Resources 안 번들 모두 검증됨" in out,
+              "codesign_app: Resources 안 Chrome 꼴 번들을 안쪽부터 서명 · STRICT 검증 통과 (%d · C %s · H %s)"
+              % (r.returncode, ok_c, ok_h))
+        # 서명 뒤에 안쪽 Helper 를 깨면 STRICT 검증이 잡는가 — 메인 --deep 은 이것을 자료로만 본다
+        (h / "Contents" / "MacOS" / "H (GPU)").write_bytes((h / "Contents" / "MacOS" / "H (GPU)").read_bytes() + b"x")
+        deep = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, timeout=60)
+        hv = subprocess.run(["codesign", "--verify", "--strict", str(h)], capture_output=True, timeout=60)
+        check(hv.returncode != 0, "codesign_app: 깨진 안쪽 Helper 는 따로 검증하면 잡힌다(메인 --deep %s)"
+              % ("통과 — 그래서 따로 본다" if deep.returncode == 0 else "실패"))
+
+
+def macho_arch_behaviour() -> None:
+    """Common::machoRunsOnThisBuild — 인텔판(x86_64)에서 x86_64 조각이 없는 Mach-O 만 false(검토 r58).
+    소스에서 함수만 떼어 공식 Qt(universal) QtCore 로 x86_64 를 짓고 Rosetta 로 돌린다. 없으면 건너뛴다."""
+    import shutil
+    import tempfile
+    qt = Path.home() / "Qt" / "6.11.3" / "macos" / "lib"
+    if not (qt / "QtCore.framework").is_dir() or not shutil.which("clang++"):
+        print("  건너뜀 — 공식 Qt 6.11.3 또는 clang++ 가 없다")
+        return
+    if subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode != 0:
+        print("  건너뜀 — Rosetta 가 없다")
+        return
+    cm = (CHERNOBYL / "src/core/Common.cpp").read_text(encoding="utf-8")
+    m = re.search(r"^bool machoRunsOnThisBuild\(const QString &path\)\n\{.*?^\}\n", cm, re.S | re.M)
+    check(m is not None, "Common: machoRunsOnThisBuild 가 있다")
+    if not m:
+        return
+    with tempfile.TemporaryDirectory(prefix="akashi-macho-") as td:
+        t = Path(td)
+        (t / "t.cpp").write_text("#include <QFile>\n#include <QString>\n#include <cstdio>\nnamespace Common {\n" + m.group(0)
+                                 + "}\nint main(int argc, char **argv) { for (int i = 1; i < argc; ++i)"
+                                   " std::printf(\"%d\\n\", Common::machoRunsOnThisBuild(QString::fromLocal8Bit(argv[i])) ? 1 : 0);"
+                                   " return 0; }\n")
+        b = subprocess.run(["clang++", "-arch", "x86_64", "-std=c++17", "-mmacosx-version-min=13.0", "-F", str(qt),
+                            "-I", str(qt / "QtCore.framework" / "Headers"), str(t / "t.cpp"), "-o", str(t / "t"),
+                            "-framework", "QtCore", "-Wl,-rpath," + str(qt)], capture_output=True, text=True, timeout=180)
+        if b.returncode != 0:
+            check(False, "machoRunsOnThisBuild 시험 빌드: " + (b.stderr or b.stdout)[-300:])
+            return
+        arm = t / "arm"
+        x86 = t / "x86"
+        for name, a in ((arm, "arm64e"), (x86, "x86_64")):   # /usr/bin/true 는 x86_64 · arm64e(cputype 은 arm64 와 같다)
+            subprocess.run(["lipo", "/usr/bin/true", "-thin", a, "-output", str(name)], capture_output=True, timeout=30)
+        (t / "txt").write_text("hello")
+        fake_java = t / "java"
+        fake_java.write_bytes(bytes.fromhex("cafebabe") + (52).to_bytes(4, "big") + b"\0" * 32)
+        fat_arm = t / "fatarm"
+        subprocess.run(["lipo", "-create", str(arm), "-output", str(fat_arm)], capture_output=True, timeout=30)
+        files = ["/usr/bin/true", str(arm), str(x86), str(fat_arm), str(t / "txt"), str(fake_java), str(t / "missing")]
+        r = subprocess.run(["arch", "-x86_64", str(t / "t")] + files, capture_output=True, text=True, timeout=60)
+        got = r.stdout.split()
+        want = ["1", "0", "1", "0", "1", "1", "1"]
+        check(got == want, "machoRunsOnThisBuild(x86_64): universal 1 · arm64만 0 · x86_64 1 · 뚱뚱한 arm64만 0 · 글 1 · Java 1 · 없음 1 (%s)"
+              % " ".join(got))
+
+
 def main() -> int:
     from pip._vendor.packaging.markers import Marker  # pip 에 딸린 것 — 따로 깔 것 없음
     from pip._vendor.packaging.requirements import Requirement
@@ -218,6 +423,30 @@ def main() -> int:
     rel = (CHERNOBYL / "akashi/release.py").read_text(encoding="utf-8")
     check(rel.find("dmg_problems(assets[0]") < rel.find('cmd = ["gh", "release", "create"'),
           "release: 올리기 전에 DMG 안의 앱 판 · 판 번호를 본다")
+
+    print("⑤ 검토 r58 — 알림 글 검증에서 나온 것")
+    restore_behaviour()
+    relocate_behaviour()
+    gate_paren_behaviour()
+    nested_sign_behaviour()
+    macho_arch_behaviour()
+    cs = (CHERNOBYL / "codesign_app.sh").read_text(encoding="utf-8")
+    check("find \"$APP/Contents/Resources\" -depth" in cs and 'STRICT_SIGN:-0}" = "1"' in cs,
+          "codesign_app: Resources 안 번들을 안쪽부터(-depth) · STRICT_SIGN 이면 남은 실패 · 안쪽 검증 실패에 멈춘다")
+    check("--timestamp" in cs and "NO_TIMESTAMP" in cs, "codesign_app: 빌드는 시간 도장을 받는다(못 받으면 멈춤 · NO_TIMESTAMP 로만 끈다)")
+    for b in ("build.sh", "build-x86_64.sh"):
+        check("STRICT_SIGN=1 bash" in (CHERNOBYL / b).read_text(encoding="utf-8"), "%s: STRICT_SIGN=1 로 서명한다" % b)
+    check('env.insert("PIP_PREFER_BINARY", "1")' in cm and not guarded(cm, '"PIP_PREFER_BINARY"', "__x86_64__"),
+          "Common: pip 은 휠을 먼저(PIP_PREFER_BINARY) — 두 판 모두")
+    check("metadataChangeTime()" in sr, "SelfRepair: 재서명 건너뛰기 열쇠에 ctime(다시 깔면 바뀐다)")
+    be = (CHERNOBYL / "src/core/HanishikiBackend.cpp").read_text(encoding="utf-8")
+    check(be.count("Common::machoRunsOnThisBuild(") >= 2 and "Common::machoRunsOnThisBuild(llm" in sr,
+          "AI 엔진: 상태 · 켜기 · 자가진단이 다른 맥용 엔진을 '있음' 으로 보지 않는다")
+    for f in ("src/platforms/RealChromeCrawler.cpp", "src/platforms/PenChromeCrawler.cpp"):
+        check("attempts >= (ownAlive ? 40 : 20)" in (CHERNOBYL / f).read_text(encoding="utf-8"),
+              "%s: 띄운 Chrome 이 살아 있으면 CDP 를 20초까지 기다린다" % Path(f).name)
+    check(rel.find("sign_extra_problems(app") < rel.find('cmd = ["gh", "release", "create"') and "Timestamp=" in rel,
+          "release: 올리기 전에 시간 도장 · 캡처용 Chrome 서명을 본다")
 
     print("통과" if not fails else "실패 %d" % len(fails))
     return 1 if fails else 0

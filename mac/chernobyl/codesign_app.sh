@@ -98,6 +98,26 @@ RUNTIME_FLAGS=()
 if [ "$IS_DEVID" = "1" ]; then
     RUNTIME_FLAGS=(--options runtime --timestamp)
     [ -f "$ENTITLEMENTS" ] && RUNTIME_FLAGS+=(--entitlements "$ENTITLEMENTS")
+elif [ "$SIGN_ID" != "-" ] && [ "${STRICT_SIGN:-0}" = "1" ] && [ "${NO_TIMESTAMP:-0}" != "1" ]; then
+    # ★ 빌드(배포본)는 Apple Development 서명에도 시간 도장(secure timestamp)을 받는다. 도장이 없으면 인증서가 만료된 뒤
+    #   (2027-01-17) codesign --verify 가 '지금' 시각으로 인증서를 따져 실패한다 — 이미 내려받은 판이 앱의 봉인 검사 ·
+    #   첫실행_준비.command 에서 '서명이 깨졌다' 가 되고, 인증서 없는 맥(인텔판)에서는 고칠 길도 없다. 도장이 있으면 서명한
+    #   시각으로 따진다. Apple 의 도장 서버는 Apple Development 인증서도 받는다(2026-12-04 실측). 네트워크가 필요하다 —
+    #   먼저 작은 파일로 한 번 해 보고, 안 되면 배포본을 도장 없이 내지 않도록 멈춘다(일부러 없이 하려면 NO_TIMESTAMP=1).
+    #   앱의 자동 복구 · 개발자인증 파일(STRICT_SIGN 없음)은 예전처럼 도장 없이 한다(오프라인 · 느린 맥에서도 되게).
+    _TD="$(mktemp -d -t hanishiki_tsprobe 2>/dev/null || true)"
+    if [ -n "$_TD" ] && cp /usr/bin/true "$_TD/p" 2>/dev/null \
+       && codesign --force --timestamp -s "$SIGN_ID" "$_TD/p" >/dev/null 2>&1 \
+       && codesign -dvv "$_TD/p" 2>&1 | grep -q '^Timestamp='; then
+        RUNTIME_FLAGS=(--timestamp)
+        echo "[codesign] 시간 도장(secure timestamp)을 받습니다 — 인증서가 만료돼도 서명이 유효하게 남습니다"
+    else
+        [ -n "$_TD" ] && rm -rf "$_TD"
+        echo "[codesign] ❌ 시간 도장 서버(timestamp.apple.com)에 닿지 못했습니다 — 배포본을 도장 없이 내지 않습니다."
+        echo "[codesign]    네트워크를 확인한 뒤 다시 하거나, 도장 없이 하려면 NO_TIMESTAMP=1."
+        exit 1
+    fi
+    rm -rf "$_TD"
 fi
 
 # 실행 코드/번들용(하드닝 런타임 포함). nested 라이브러리에도 적용해도 무해.
@@ -172,6 +192,18 @@ find "$APP" -path "*/Python.framework" -not -path "*/Versions/*" -type d 2>/dev/
     try_sign "$pfw" || true
 done
 
+# 5.5 ★ Resources 안의 번들(캡처용 Chrome 의 Helper.app · Framework · Chromium.app)을 가장 안쪽부터 서명한다.
+#     2번은 파일을 find 가 내놓는 순서로 서명한다. 번들의 주 실행 파일 · 프레임워크 바이너리는 그 안의 번들(Helper.app)이
+#     먼저 서명돼 있어야 서명되는데("In subcomponent: … Helper.app"), 그 순서가 디스크마다 달랐다 — 애플 실리콘판은 우연히
+#     맞았고, 인텔판(r58 후보)은 Chrome for Testing 의 주 실행 파일 · 프레임워크가 서명되지 않은 채 남았다(mac-x64 판은 원래
+#     서명이 없다). Chromium.app 은 Resources/chromium/ 두 단계 밑이라 6번(한 단계)도, 마지막 --deep 검증도(번들 밖 자료로
+#     봉인한다) 잡지 못했다. find -depth 는 자식을 부모보다 먼저 내놓는다 = 안쪽부터.
+find "$APP/Contents/Resources" -depth -type d \( -name "*.app" -o -name "*.framework" -o -name "*.xpc" -o -name "*.appex" \) \
+     -not -path "*/Python.framework/*" -not -name "Python.framework" 2>/dev/null | while IFS= read -r nb; do
+    try_sign "$nb" || true
+done
+echo "[codesign] Nested bundles in Resources signed (inside-out)"
+
 # 6. companion app(있을 때만 — 실패해도 진행)
 find "$APP/Contents/Resources" -maxdepth 1 -name "*.app" -type d 2>/dev/null | while IFS= read -r capp; do
     try_sign "$capp" || true
@@ -187,6 +219,14 @@ echo "[codesign] Main executables signed"
 # 7.5 개별 서명 결과 보고 — 예전엔 전부 2>/dev/null 로 삼켜서, 마지막 --deep 검증이
 #     "깨졌다" 고만 말했고 어디가 문제인지는 손으로 찾아야 했다(파일 54개가 서명이
 #     안 된 채 남아 있었는데 로그에는 아무것도 없었다).
+#     ★ 앞 단계에서 실패했다가 5.5(안쪽부터)로 서명된 것은 지운다 — 지금도 검증이 안 되는 것만 남긴다.
+if [ -s "$SIGN_FAIL_LOG" ]; then
+    _still="$(mktemp -t predormition_sign2)"
+    while IFS=$'\t' read -r f why; do
+        codesign --verify --strict "$f" >/dev/null 2>&1 || printf '%s\t%s\n' "$f" "$why" >> "$_still"
+    done < "$SIGN_FAIL_LOG"
+    mv -f "$_still" "$SIGN_FAIL_LOG"
+fi
 if [ -s "$SIGN_FAIL_LOG" ]; then
     nfail=$(wc -l < "$SIGN_FAIL_LOG" | tr -d ' ')
     echo "[codesign] ⚠ 개별 서명 실패 ${nfail} 건 — 아래 검증에서 걸릴 수 있습니다:"
@@ -195,6 +235,13 @@ if [ -s "$SIGN_FAIL_LOG" ]; then
         echo "[codesign]      $why"
     done
     [ "$nfail" -gt 5 ] && echo "[codesign]    … 외 $((nfail - 5)) 건"
+    # ★ 빌드(STRICT_SIGN=1 — build.sh · build-x86_64.sh · CMake)에서는 멈춘다. 서명 안 된 채 남은 것은 마지막 --deep 검증이
+    #   못 잡을 수 있고(Resources 안 번들은 자료로 봉인된다), 애플 실리콘에서는 서명 없는 실행 파일이 아예 돌지 않는다.
+    #   앱의 자동 복구 · 개발자인증 파일은 예전처럼 경고만 한다(사용자 맥에서 복구 자체를 막지 않게).
+    if [ "${STRICT_SIGN:-0}" = "1" ]; then
+        echo "[codesign] ❌ 서명되지 않은 것이 남았습니다(STRICT_SIGN=1) — 중단."
+        exit 1
+    fi
 else
     echo "[codesign] 개별 서명 실패 없음"
 fi
@@ -219,6 +266,23 @@ echo "[codesign] Verifying (--deep --strict) ..."
 if ! codesign --verify --deep --strict --verbose=2 "$APP"; then
     echo "[codesign] ❌ VERIFY FAILED — 서명이 깨졌습니다(이대로면 실행 시 SIGKILL 위험)."
     exit 1
+fi
+# 10.5 ★ --deep 은 Resources 안의 번들(캡처용 Chrome)을 코드로 보지 않고 자료로 봉인만 한다 — 그 안이 서명되지 않았어도
+#      통과했다(r58 후보 인텔판). 빌드에서는 그 번들들을 하나씩 따로 검증한다.
+if [ "${STRICT_SIGN:-0}" = "1" ]; then
+    _nbad=0
+    while IFS= read -r nb; do
+        if ! codesign --verify --strict "$nb" >/dev/null 2>&1; then
+            echo "[codesign] ❌ 안쪽 번들 검증 실패: ${nb#$APP/}"
+            _nbad=$((_nbad + 1))
+        fi
+    done < <(find "$APP/Contents/Resources" -depth -type d \( -name "*.app" -o -name "*.framework" -o -name "*.xpc" -o -name "*.appex" \) \
+                  -not -path "*/Python.framework/*" -not -name "Python.framework" 2>/dev/null)
+    if [ "$_nbad" -gt 0 ]; then
+        echo "[codesign] ❌ Resources 안 번들 ${_nbad}개가 서명 검증을 통과하지 못했습니다 — 중단."
+        exit 1
+    fi
+    echo "[codesign] Resources 안 번들 모두 검증됨"
 fi
 echo "[codesign] ✅ VERIFIED OK"
 

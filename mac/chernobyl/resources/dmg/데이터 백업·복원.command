@@ -230,24 +230,53 @@ do_restore() {
     local SRC="${CANDS[$pick]:-}"
     [ -z "$SRC" ] && { echo "  잘못 고르셨습니다."; return 1; }
 
+    # ★ 앱이 켜져 있으면 복원한 설정을 앱이 끌 때 제 것으로 덮어쓴다 — 먼저 끄게 한다.
+    if pgrep -x "$DATA_NAME" >/dev/null 2>&1; then
+        echo ""
+        echo "  ✘ 앱이 실행 중입니다. 앱을 ⌘Q 로 완전히 끈 뒤 다시 해 주십시오."
+        return 1
+    fi
+    # ★ 한 번도 앱을 켜지 않은 맥(새로 산 맥 · 인텔판을 처음 깐 맥)에는 새 위치도 옛 위치(Miyo/)도 없다. data_dir_for 는 그때
+    #   옛 위치를 내놓는데 그 부모(Miyo/)가 없어 cp 가 '복원에 실패했습니다' 로 끝났다(검토 r58). 둘 다 없으면 새 위치로 넣는다.
+    [ -d "$DIR" ] || DIR="$BASE/$DATA_NAME"
+    # ★ 인텔판의 software_render(본 창을 GPU 없이 그리기) 표시 파일은 이 맥의 사정이다 — 복원으로 지우지 않는다.
+    local keep_sr=0
+    [ -f "$DIR/software_render" ] && keep_sr=1
     if [ -d "$DIR" ] && [ -n "$(/bin/ls -A "$DIR" 2>/dev/null)" ]; then
         echo ""
         echo "  ⚠ 지금 데이터가 이미 있습니다: $DIR"
         printf "     덮어쓰기 전에 휴지통으로 옮깁니다. 계속할까요? (y): "
         local yn; yn="$(ask)"
         case "$(printf '%s' "$yn" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-            y|yes) mv "$DIR" "$HOME/.Trash/${DATA_NAME}_교체전_$(date +%Y%m%d_%H%M%S)" 2>/dev/null \
-                     && echo "     ✔ 기존 것을 휴지통으로 옮겼습니다." ;;
+            y|yes)
+                # ★ 옮기지 못했는데 그대로 복사하면 지금 것과 백업이 뒤섞인다 — 멈춘다.
+                if mv "$DIR" "$HOME/.Trash/${DATA_NAME}_교체전_$(date +%Y%m%d_%H%M%S)" 2>/dev/null; then
+                    echo "     ✔ 기존 것을 휴지통으로 옮겼습니다."
+                else
+                    echo "     ✘ 기존 것을 휴지통으로 옮기지 못했습니다 — 앱을 끈 뒤 다시 해 주십시오(아무것도 바꾸지 않았습니다)."
+                    return 1
+                fi ;;
             *) echo "  그만두었습니다."; return 1 ;;
         esac
     fi
 
     echo ""
     echo "  복원 중…"
-    mkdir -p "$BASE"
-    if cp -Rp "$SRC/데이터" "$DIR"; then
+    # ★ 폴더 '안의 것' 을 옮긴다. 예전엔 cp -Rp "$SRC/데이터" "$DIR" 이라, 빈 폴더가 있으면 그 밑에 '데이터/' 가 한 단계 더
+    #   생겨 앱이 아무것도 못 찾는데도 '복원 완료' 라 했다(검토 r58).
+    mkdir -p "$DIR"
+    if cp -Rp "$SRC/데이터/." "$DIR/"; then
+        [ "$keep_sr" = "1" ] && touch "$DIR/software_render"
         echo "  ✔ 복원 완료 — $DIR"
         echo "    항목 $(find "$DIR" | wc -l | tr -d ' ')개"
+        [ "$keep_sr" = "1" ] && echo "    (software_render 표시 파일은 이 맥의 것을 그대로 두었습니다)"
+        # ★ 인텔 맥에 애플 실리콘 맥의 자료를 옮기면 AI 엔진(llm/llama-server)이 arm64 라 띄울 수 없다 — 할 일을 말한다.
+        if [ "$(uname -m)" = "x86_64" ] && [ -f "$DIR/llm/llama-server" ] \
+           && ! /usr/bin/file -b "$DIR/llm/llama-server" 2>/dev/null | grep -q "x86_64"; then
+            echo ""
+            echo "  ⚠ 옮겨 온 AI 엔진은 애플 실리콘 맥용입니다. 이 DMG 의 'AI 설치.command' 를 한 번 더 실행하면"
+            echo "    받아 둔 모델은 그대로 두고 엔진만 이 맥(인텔)용으로 바꿉니다."
+        fi
     else
         echo "  ✘ 복원에 실패했습니다."
         return 1

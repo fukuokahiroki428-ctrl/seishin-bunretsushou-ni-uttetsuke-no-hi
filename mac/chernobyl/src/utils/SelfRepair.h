@@ -1128,8 +1128,12 @@ inline QString resealSkipKey(const QString &app)
     dev.waitForFinished(5000);
     const QByteArray h = QCryptographicHash::hash(ids.readAllStandardOutput() + '\n' + dev.readAllStandardOutput(),
                                                   QCryptographicHash::Sha1).toHex().left(16);
+    // ★ 바뀐 시각(ctime)도 넣는다 — 같은 판을 DMG 에서 다시 끌어다 깔면 Finder · ditto 가 수정 시각(mtime)을 그대로 옮겨
+    //   열쇠가 같았고, 봉인이 멀쩡한 새 사본인데도 검사를 건너뛰며 '지난 검사에서 깨져 있었다' 를 계속 말했다(검토 r58).
+    //   복사본은 새 파일이라 ctime 이 늘 새로 찍힌다.
     return Common::appBuildVersion() + QLatin1Char(':')
          + QString::number(cr.exists() ? cr.lastModified().toSecsSinceEpoch() : 0) + QLatin1Char(':')
+         + QString::number(cr.exists() ? cr.metadataChangeTime().toSecsSinceEpoch() : 0) + QLatin1Char(':')
          + QString::fromLatin1(h);
 }
 #endif
@@ -1388,9 +1392,16 @@ inline QString checkEnvironment()
     // 2) AI 엔진·모델 — 없으면 자가수리·보관함 질의가 아예 못 돈다.
     {
         const QString llm = appData + "/llm";
-        const bool srv = QFile::exists(llm + "/llama-server");
+        const bool srvFile = QFile::exists(llm + "/llama-server");
+        // ★ 인텔판: 애플 실리콘 맥에서 옮겨 온 arm64 엔진은 있어도 못 띄운다 — 있다고 [OK] 하지 않는다(검토 r58).
+        const bool srvArchOk = !srvFile || Common::machoRunsOnThisBuild(llm + "/llama-server");
+        const bool srv = srvFile && srvArchOk;
         const int models = QDir(llm).entryList(QStringList() << "*.gguf", QDir::Files).size();
-        if (!srv || models == 0) {
+        if (srvFile && !srvArchOk) {
+            out += QString("[WARN] AI 엔진이 다른 맥(애플 실리콘)용입니다 — 이 맥에서는 띄울 수 없습니다.\n"
+                           "       DMG 의 'AI 설치' 를 한 번 더 실행하면 받아 둔 모델(%1개)은 그대로 두고 엔진만 이 맥용으로 바꿉니다.\n")
+                       .arg(models);
+        } else if (!srv || models == 0) {
             const QString orphan = findOrphan("llm/llama-server");
             if (!orphan.isEmpty()) {
                 const int om = QDir(orphan + "/llm").entryList(QStringList() << "*.gguf", QDir::Files).size();

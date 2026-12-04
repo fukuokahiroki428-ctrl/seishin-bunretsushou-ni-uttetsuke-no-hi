@@ -18051,7 +18051,9 @@ void HanishikiBackend::getLlmStatus()
     QJsonObject o;
     o["mode"] = online ? "online" : "local";
     // 온라인일 땐 번들 엔진 유무가 의미 없다 — 켜기/끄기 버튼도 숨겨야 하므로 알려 준다.
-    o["hasServer"] = online ? true : QFile::exists(dir + "/llama-server");
+    // ★ 인텔판: 애플 실리콘 맥에서 옮겨 온 arm64 엔진은 '없음' 으로 본다 — 못 띄우는 것을 켜기 버튼으로 내밀지 않는다(검토 r58).
+    o["hasServer"] = online ? true : (QFile::exists(dir + "/llama-server")
+                                      && Common::machoRunsOnThisBuild(dir + "/llama-server"));
     bool running;
     if (online) {
         // 온라인은 '띄우고 끄는' 대상이 아니다. 응답하면 준비된 것으로 본다.
@@ -18213,6 +18215,15 @@ void HanishikiBackend::startLocalLlm(const QString &modelHint)
       } }
     const QString dir = llmDir();
     const QString server = dir + "/llama-server";
+    if (QFile::exists(server) && !Common::machoRunsOnThisBuild(server)) {
+        // ★ 인텔판에서 애플 실리콘용 엔진(데이터 백업·복원으로 따라온 것) — 띄우면 'Bad CPU type' 뿐이다. 할 일을 바로 적는다(검토 r58).
+        log(QString("❌ AI 엔진이 애플 실리콘 맥용이라 이 맥(인텔)에서 띄울 수 없습니다.\n"
+                    "   내려받은 DMG 안의 'AI 설치.command' 를 한 번 더 실행하면 받아 둔 모델은 그대로 두고 엔진만 이 맥용으로 바꿉니다.\n"
+                    "   엔진 위치: %1").arg(dir),
+            "error", "settings");
+        getLlmStatus();
+        return;
+    }
     if (!QFile::exists(server)) {
         // 원인만 말하면 사용자는 무엇을 해야 할지 모른다 — 할 일을 적는다.
         log(QString("❌ AI 엔진이 설치돼 있지 않습니다.\n"

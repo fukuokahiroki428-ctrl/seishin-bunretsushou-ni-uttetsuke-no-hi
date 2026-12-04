@@ -62,6 +62,26 @@ if [ "$PY_ARCH" = "x86_64" ]; then
     echo "[bundle_python] 인텔판 requirements 사본(cryptography==48.0.1): $INTEL_REQ"
 fi
 
+# ★ pip 이 깐 실행 스크립트(yt-dlp · httpx · atproto …)의 첫 줄은 빌드한 맥의 절대 경로(#!/Users/<이름>/…/build/Hanishiki.app/…)다.
+#   이름이 ハンイシキ.app 으로 바뀌면 어차피 틀린 자리이고, 공개 DMG 에 빌드한 사람의 홈 경로가 실려 나갔다(검토 r58).
+#   pip 이 제 스크립트(pip · pip3)에 쓰는 것과 같은 '옮겨도 되는' 머리로 바꾼다 — sh 는 exec 로, 파이썬은 문자열로 읽는다.
+RELOC_L2="'''exec' \"\$(dirname -- \"\$0\")/python3\" \"\$0\" \"\$@\""
+RELOC_L3="' '''"
+relocate_shebangs() {
+    local f first n=0
+    for f in "$PYTHON_DIR/bin"/*; do
+        { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+        first="$(head -n 1 "$f" 2>/dev/null)"
+        case "$first" in
+            "#!/"*"/python_env/bin/python"*)
+                { printf '%s\n' '#!/bin/sh' "$RELOC_L2" "$RELOC_L3"
+                  tail -n +2 "$f"; } > "$f.reloc" && cat "$f.reloc" > "$f"
+                rm -f "$f.reloc"; n=$((n + 1)) ;;
+        esac
+    done
+    echo "[bundle_python] 실행 스크립트 머리 ${n}개를 옮겨도 되는 꼴로(빌드 맥 경로 없음)"
+}
+
 # Check if already bundled and working
 if [ -f "$MARKER" ] && [ "$PY_ARCH" = "x86_64" ] \
    && ! lipo -archs "$PYTHON_DIR/bin/python3" 2>/dev/null | grep -qw x86_64; then
@@ -73,6 +93,7 @@ if [ -f "$MARKER" ]; then
     BUNDLED_PY="$PYTHON_DIR/bin/python3"
     if "$BUNDLED_PY" -c "import twikit; import httpx; import atproto; import browser_cookie3; import yt_dlp" 2>/dev/null; then
         echo "[bundle_python] Already bundled and OK, skipping"
+        relocate_shebangs
         exit 0
     fi
     echo "[bundle_python] Packages missing, rebuilding..."
@@ -186,6 +207,8 @@ rm -rf "$PYTHON_DIR/lib/python3.14/site-packages/_distutils_hack" 2>/dev/null ||
 # .dist-info 유지 — importlib.metadata 로 버전 조회에 필요
 # __pycache__ 정리 (이미 .pyc로 컴파일됨, 원본 .py 옆 캐시 불필요)
 find "$PYTHON_DIR" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+
+relocate_shebangs
 
 # Write marker
 echo "standalone python 3.14 bundled $(date)" > "$MARKER"

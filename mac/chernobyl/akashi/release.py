@@ -135,6 +135,21 @@ def ver_tuple(v) -> tuple:
         return (999,)
 
 
+def sign_extra_problems(app: Path, who_text: str, label: str) -> list:
+    """서명의 남은 두 가지 — 시간 도장 · 캡처용 Chrome(검토 r58).
+    ★ 시간 도장이 없으면 인증서가 만료된 뒤(2027-01-17) 이미 내려받은 판의 codesign --verify 가 실패한다(codesign_app.sh 의
+      STRICT_SIGN 설명). ★ --deep 은 Resources 안의 Chromium.app 을 자료로 봉인만 해서, 그 안이 서명되지 않았어도 통과했다 —
+      r58 후보 인텔판의 Chrome 이 그랬다. 따로 본다."""
+    p = []
+    if "Signature=adhoc" not in who_text and "Timestamp=" not in who_text:
+        p.append("%s 서명에 시간 도장이 없습니다 — 인증서가 만료되면(2027-01-17) 받은 판의 서명 검사가 실패합니다. "
+                 "네트워크가 되는 곳에서 다시 빌드하십시오" % label)
+    chrome = app / "Contents" / "Resources" / "chromium" / "Chromium.app"
+    if chrome.exists() and run(["codesign", "--verify", "--strict", str(chrome)]).returncode != 0:
+        p.append("%s 의 캡처용 Chrome(Chromium.app)이 서명 검증을 통과하지 못합니다 — 다시 빌드하십시오" % label)
+    return p
+
+
 def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
     """인텔판 빌드본 확인 — 애플 실리콘판과 같은 것 + 아키텍처 · 최소 macOS."""
     p = []
@@ -148,6 +163,7 @@ def intel_problems(app: Path, info: dict, want_bv: str, check_bv: bool) -> list:
     who = run(["codesign", "-dvv", str(app)])
     if "Signature=adhoc" in (who.stderr or "") + (who.stdout or ""):
         p.append("인텔판이 ad-hoc 서명입니다")
+    p += sign_extra_problems(app, (who.stderr or "") + (who.stdout or ""), "인텔판")
     # ★ lipo 가 아니라 파일 머리로(lib/arch) — lipo 는 CLT 껍데기라 CLT 가 깨지면 빈 값이다(make_dmg.sh 와 같은 까닭)
     archs = [s[0] for s in arch.slices(paths.exe_of(app))]
     if "x86_64" not in archs:
@@ -281,7 +297,8 @@ def main() -> int:
     dirty = [l for l in git("status", "--porcelain", "--", str(CH)).splitlines()
              if not l.startswith("??") and "/build/" not in l]
     if dirty:
-        problems.append("커밋 안 한 변경이 있습니다: " + ", ".join(l[3:] for l in dirty[:5]))
+        # ★ git() 이 출력 앞뒤 공백을 걷어 첫 줄의 ' M' 이 'M' 이 된다 — l[3:] 로 자르면 첫 경로의 첫 글자가 잘렸다. 칸으로 가른다.
+        problems.append("커밋 안 한 변경이 있습니다: " + ", ".join(l.split(None, 1)[-1] for l in dirty[:5]))
     if (CH / "build" / ".build.lock").exists():
         problems.append("빌드가 아직 도는 중입니다(build/.build.lock)")
     sig = run(["codesign", "--verify", "--deep", "--strict", str(app)])
@@ -290,6 +307,7 @@ def main() -> int:
     who = run(["codesign", "-dvv", str(app)])
     if "Signature=adhoc" in (who.stderr or "") + (who.stdout or ""):
         problems.append("빌드본이 ad-hoc 서명입니다 — 받는 사람마다 앱의 신원이 바뀌어 권한이 초기화됩니다(인증서 만료 · 없음)")
+    problems += sign_extra_problems(app, (who.stderr or "") + (who.stdout or ""), "빌드본")
     src_html, app_html = CH / "resources" / "html" / "index.html", app / "Contents" / "Resources" / "html" / "index.html"
     if app_html.exists() and src_html.read_bytes() != app_html.read_bytes():
         problems.append("빌드본 화면이 소스와 다릅니다 — 다시 빌드하십시오")

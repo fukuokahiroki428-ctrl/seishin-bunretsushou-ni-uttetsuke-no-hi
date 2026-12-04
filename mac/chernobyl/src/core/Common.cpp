@@ -1701,6 +1701,42 @@ QStringList bundledRequirements(bool stripPins)
 //     앱 자체가 안 뜬다. 갱신하려다 앱을 못 쓰게 되는 것은 갱신을 안 하느니만 못하다.
 //   → 쓰기 가능한 곳에 새 판을 깔고 PYTHONPATH 로 '먼저' 읽게 한다. 번들은 손대지
 //     않으므로 봉인이 유지되고, 덧씌운 것을 지우면 즉시 원래 판으로 돌아온다.
+bool machoRunsOnThisBuild(const QString &path)
+{
+#if defined(Q_OS_MACOS) && defined(__x86_64__)
+    // ★ 인텔판만 본다. 자료 폴더는 두 판이 같아서 애플 실리콘 맥의 llm/ (arm64 엔진)이 그대로 따라오는데, 파일이 있다는
+    //   것만 보면 자가진단은 '[OK] AI 엔진' 이라 하고 켜면 'Bad CPU type' 으로 못 띄웠다(검토 r58). 머리만 읽는다.
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return true;
+    const QByteArray h = f.read(8 + 32 * 8);
+    if (h.size() < 8) return true;
+    const auto le32 = [&](int o) { return quint32(uchar(h[o])) | quint32(uchar(h[o + 1])) << 8
+                                          | quint32(uchar(h[o + 2])) << 16 | quint32(uchar(h[o + 3])) << 24; };
+    const auto be32 = [&](int o) { return quint32(uchar(h[o])) << 24 | quint32(uchar(h[o + 1])) << 16
+                                          | quint32(uchar(h[o + 2])) << 8 | quint32(uchar(h[o + 3])); };
+    constexpr quint32 CPU_X86_64 = 0x01000007;
+    const quint32 magicLE = le32(0);
+    if (magicLE == 0xfeedfacfu || magicLE == 0xfeedfaceu)      // 얇은 Mach-O(우리 맥은 리틀 엔디언)
+        return le32(4) == CPU_X86_64;
+    const quint32 magicBE = be32(0);
+    if (magicBE == 0xcafebabeu || magicBE == 0xcafebabfu) {    // 뚱뚱한(universal) — fat_arch 20바이트 · fat_arch_64 32바이트
+        const int step = (magicBE == 0xcafebabfu) ? 32 : 20;
+        const quint32 n = be32(4);
+        if (n == 0 || n > 32) return true;                      // Java .class 도 cafebabe 다 — 이상하면 막지 않는다
+        for (quint32 i = 0; i < n; ++i) {
+            const int o = 8 + int(i) * step;
+            if (o + 4 > h.size()) return true;
+            if (be32(o) == CPU_X86_64) return true;
+        }
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(path);
+    return true;
+#endif
+}
+
 QString userPyOverlayDir()
 {
     // ★ 인텔판은 따로 둔다(pypkgs_x86_64). 자료 폴더는 두 판이 같아서('데이터 백업·복원.command' 로 애플 실리콘 맥의 자료를
@@ -1862,6 +1898,10 @@ QProcessEnvironment bundledProcessEnv()
 #endif
 
     env.insert("PYTHONDONTWRITEBYTECODE", "1");
+    // ★ pip 은 새 판이 소스(sdist)로만 나왔으면 휠이 있는 옛 판을 두고 소스를 컴파일하러 든다. 개발자 도구가 없는 맥
+    //   (DMG 로 깐 Ventura 인텔 맥 등)에서는 그 clang 이 '도구 설치' 창을 띄우고 업데이트는 실패해 다음 날 또 그런다 —
+    //   켤 때 꾸러미 갱신(updatePackagesIfDue)이 이 환경을 쓴다. 휠이 있는 판을 먼저 고르게 한다(검토 r58 · 두 판 모두).
+    env.insert("PIP_PREFER_BINARY", "1");
 #if defined(Q_OS_MACOS) && defined(__x86_64__)
     // ★ 인텔판: 앱이 부르는 pip(모듈 업데이트 · 켤 때 갱신 · 파이썬 교체 · 환경 복구)이 전부 이 환경을 쓴다 —
     //   여기 한 곳에 제약을 걸어 x86_64 휠이 없는 판(cryptography 49+)을 고르지 않게 한다(pipConstraintUrl 설명).

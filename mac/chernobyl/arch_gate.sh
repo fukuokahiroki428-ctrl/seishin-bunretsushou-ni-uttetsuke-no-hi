@@ -99,10 +99,21 @@ at_path() {
         *)                 printf '%s' "$p" ;;
     esac
 }
-missing_deps() {
-    local f="$1" ldir lc deps rps dep rest rp ok
+# ★ otool 은 경로 끝의 '(…)' 를 정적 라이브러리(.a)의 구성원 이름으로 읽는다 — 'Chrome for Testing Helper (GPU)' 같은 파일은
+#   otool -L/-l 이 말없이 실패해 빌드 맥 경로 검사를 건너뛰었다(검토 r58). 괄호로 끝나면 괄호 없는 임시 링크로 읽는다.
+OTMP="$(mktemp -d -t arch_gate)"
+trap 'rm -rf "$OTMP"' EXIT
+OTN=0
+otool_path() {
+    case "$1" in
+        *")") OTN=$((OTN + 1)); ln -sf "$1" "$OTMP/m$OTN"; printf '%s' "$OTMP/m$OTN" ;;
+        *)    printf '%s' "$1" ;;
+    esac
+}
+missing_deps() {   # $1 = 파일(의존을 풀 자리 기준) · $2 = otool 로 읽을 경로(괄호 우회 — 없으면 $1)
+    local f="$1" of="${2:-$1}" ldir lc deps rps dep rest rp ok
     ldir="$(dirname "$f")"
-    lc="$(otool -arch "$ARCH" -l "$f" 2>/dev/null)"
+    lc="$(otool -arch "$ARCH" -l "$of" 2>/dev/null)"
     deps="$(awk '/cmd LC_(LOAD_DYLIB|REEXPORT_DYLIB|LOAD_UPWARD_DYLIB|LAZY_LOAD_DYLIB)$/{d=1} d && /^ *name /{print $2; d=0}' <<<"$lc")"
     rps="$(awk '/cmd LC_RPATH/{r=1} r && /^ *path /{print $2; r=0}' <<<"$lc")"
     while IFS= read -r dep; do
@@ -143,15 +154,16 @@ while IFS= read -r -d '' f; do
         fi
     fi
     # 빌드 맥의 자리를 가리키는 의존(LC_LOAD_DYLIB 등) · rpath(LC_RPATH)
-    bad="$( { otool -arch "$ARCH" -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}'
-              otool -arch "$ARCH" -l "$f" 2>/dev/null | awk '/cmd LC_RPATH/{r=1} r && /^ *path /{print $2; r=0}'
+    of="$(otool_path "$f")"
+    bad="$( { otool -arch "$ARCH" -L "$of" 2>/dev/null | tail -n +2 | awk '{print $1}'
+              otool -arch "$ARCH" -l "$of" 2>/dev/null | awk '/cmd LC_RPATH/{r=1} r && /^ *path /{print $2; r=0}'
             } | grep -E "^/opt/homebrew|^/usr/local/|^${HOME_REAL:-/nonexistent}/" | head -3 | tr '\n' ' ')"
     if [ -n "$bad" ]; then
         echo "  ✗ $rel: 빌드 맥의 경로를 가리킴 — $bad"; BADPATH=$((BADPATH + 1))
     fi
     case "$rel" in
         Contents/MacOS/*|Contents/Frameworks/*|Contents/PlugIns/*)
-            gone="$(missing_deps "$f")"
+            gone="$(missing_deps "$f" "$of")"
             if [ -n "$gone" ]; then
                 echo "  ✗ $rel: 번들에 없는 의존 — $gone"; DANGLE=$((DANGLE + 1))
             fi ;;

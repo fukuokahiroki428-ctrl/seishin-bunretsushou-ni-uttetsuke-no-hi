@@ -211,7 +211,8 @@ echo "  실행 파일 $NMACHO 개 모두 arm64"
 
 echo "=== Codesign (inside-out + --deep --strict verify) ==="
 # 단일 서명 경로로 위임 — 서명/검증 실패 시 codesign_app.sh 가 exit 1 → set -e 로 중단.
-bash "$(dirname "$0")/codesign_app.sh" "$APPDIR"
+# ★ STRICT_SIGN=1 — 안쪽 번들(캡처용 Chrome)까지 서명 · 검증이 안 되면 멈춘다(앱의 자동 복구는 경고만).
+STRICT_SIGN=1 bash "$(dirname "$0")/codesign_app.sh" "$APPDIR"
 
 echo "=== Done! ==="
 echo "Run: open \"$APPDIR\""

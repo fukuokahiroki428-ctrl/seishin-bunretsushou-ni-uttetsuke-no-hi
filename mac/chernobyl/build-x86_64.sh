@@ -254,7 +254,8 @@ if [ -n "$LAST_R" ]; then
 fi
 
 echo "=== Codesign (inside-out + --deep --strict verify) ==="
-bash "$HERE/codesign_app.sh" "$APPDIR"
+# ★ STRICT_SIGN=1 — 안쪽 번들(캡처용 Chrome)까지 서명 · 검증이 안 되면 멈춘다(r58 후보에서 Chrome 이 서명 없이 나갈 뻔했다).
+STRICT_SIGN=1 bash "$HERE/codesign_app.sh" "$APPDIR"
 
 echo "=== Done! (인텔판) ==="
 echo "  실행 파일: $(lipo -archs "$APPDIR/Contents/MacOS/$EXE_NAME" 2>/dev/null) · 최소 macOS $FLOOR"

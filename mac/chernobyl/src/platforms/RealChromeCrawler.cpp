@@ -421,7 +421,7 @@ void RealChromeCrawler::start(std::function<void(bool)> done)
                                        "info", "crawl");
     }
 
-    // CDP 엔드포인트 polling — Chrome이 listen 시작할 때까지 최대 10초 대기
+    // CDP 엔드포인트 polling — Chrome이 listen 시작할 때까지 최대 10초(우리가 띄운 Chrome 이 살아 있으면 20초) 대기
     int attempts = 0;
     QTimer *probe = new QTimer(this);
     probe->setInterval(500);
@@ -590,11 +590,19 @@ void RealChromeCrawler::start(std::function<void(bool)> done)
             m_ws->open(QUrl(*wsUrl));
             return;
         }
-        if (attempts >= 20) {
+        // ★ 10초(20번)는 빠른 맥 기준이었다. 2코어 인텔 맥(2014 MacBook Pro · 인텔판)에서 처음 띄우는 Chrome 은 디스크에서
+        //   올라오느라 더 걸릴 수 있다(검토 r58). 우리가 띄운 Chrome 이 아직 살아 있으면 20초(40번)까지 기다리고 — 부르는 쪽의
+        //   한도 30초(waitForStarted 5초 포함) 안이다. 이미 끝났으면 예전처럼 10초까지만 본다 — 같은 프로필의 Chrome 이 떠 있으면
+        //   새 프로세스는 그쪽에 넘기고 바로 끝나는데, 그 포트는 살아 있는 쪽이 받을 수 있어 '끝났다' 만으로 실패로 보지 않는다.
+        const bool ownAlive = m_chromeProc && m_chromeProc->state() != QProcess::NotRunning;
+        const bool ownDied  = m_chromeProc && m_chromeProc->state() == QProcess::NotRunning;
+        if (attempts >= (ownAlive ? 40 : 20)) {
             probe->stop();
             probe->deleteLater();
             delete wsUrl;
-            if (m_backend) m_backend->log("Chrome CDP 엔드포인트 응답 없음 (10초 타임아웃)", "error", "crawl");
+            if (m_backend) m_backend->log(ownDied
+                    ? QString("Chrome CDP 엔드포인트 응답 없음 (%1초 · Chrome 이 먼저 끝났습니다 — 한 번 더 해 보십시오)").arg(attempts / 2)
+                    : QString("Chrome CDP 엔드포인트 응답 없음 (%1초 타임아웃)").arg(attempts / 2), "error", "crawl");
             if (done) done(false);
         }
     });
