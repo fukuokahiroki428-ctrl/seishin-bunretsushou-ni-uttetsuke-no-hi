@@ -212,6 +212,12 @@ do_restore() {
     echo ""
     echo "  백업 폴더를 찾는 중…"
     local i=0; local -a CANDS=()
+    # ★ 백업 안에 복사해 둔 이 파일로 열면(복원 안내가 그렇게 하라고 한다) 그 백업 자신도 후보다 — 예전엔 디스크 맨 위 ·
+    #   바탕화면만 훑어 '백업을 찾지 못했습니다' 로 끝났다(검토 r58).
+    if [ -d "$SELF_DIR/데이터" ]; then
+        i=$((i+1)); CANDS[$i]="$SELF_DIR"
+        printf "    %d) %-44s %s\n" "$i" "$(basename "$SELF_DIR") (이 파일이 든 백업)" "$(du -sh "$SELF_DIR/데이터" 2>/dev/null | cut -f1)"
+    fi
     for v in /Volumes/* "$HOME/Desktop" "$SELF_DIR"; do
         [ -d "$v" ] || continue
         for b in "$v"/ハンイシキ_백업_*; do
@@ -252,8 +258,9 @@ do_restore() {
         return 1
     fi
     # ★ 인텔판의 software_render(본 창을 GPU 없이 그리기) 표시 파일은 이 맥의 사정이다 — 복원으로 지우지 않는다.
-    local keep_sr=0 TRASHED=""
+    local keep_sr=0 TRASHED="" HAD_DATA=0
     [ -f "$DIR/software_render" ] && keep_sr=1
+    [ -d "$DIR" ] && [ -n "$(/bin/ls -A "$DIR" 2>/dev/null)" ] && HAD_DATA=1
     if [ -d "$DIR" ] && [ -n "$(/bin/ls -A "$DIR" 2>/dev/null)" ]; then
         echo ""
         echo "  ⚠ 지금 데이터가 이미 있습니다: $DIR"
@@ -279,11 +286,19 @@ do_restore() {
     #   생겨 앱이 아무것도 못 찾는데도 '복원 완료' 라 했다(검토 r58).
     mkdir -p "$DIR"
     if cp -Rp "$SRC/데이터/." "$DIR/"; then
-        # software_render 는 '이 맥' 의 사정이다 — 있던 맥이면 남기고, 없던 맥이면 백업에 딸려 온 것을 걷는다.
-        if [ "$keep_sr" = "1" ]; then touch "$DIR/software_render"; else rm -f "$DIR/software_render"; fi
+        # software_render — 이 맥에 있던 것은 늘 남긴다. 백업에 딸려 온 것도 지우지 않는다: 같은 인텔 맥으로 되돌리는 경우
+        #   (백업한 뒤 원본을 휴지통으로 옮겼거나 macOS 를 다시 깐 경우)라면 그 표시가 없으면 본 창이 다시 검다(검토 r58).
+        #   애플 실리콘판은 이 파일을 보지 않는다. 남긴 것은 알려 준다.
+        local sr_from_backup=0
+        if [ "$keep_sr" = "1" ]; then touch "$DIR/software_render"
+        elif [ -f "$DIR/software_render" ]; then sr_from_backup=1; fi
         echo "  ✔ 복원 완료 — $DIR"
         echo "    항목 $(find "$DIR" | wc -l | tr -d ' ')개"
         [ "$keep_sr" = "1" ] && echo "    (software_render 표시 파일은 이 맥의 것을 그대로 두었습니다)"
+        if [ "$sr_from_backup" = "1" ]; then
+            echo "    (백업에 든 software_render 표시 파일도 옮겼습니다 — 본 창을 GPU 없이 그립니다."
+            echo "     이 맥에서 본 창이 GPU 로 잘 나오면 $DIR/software_render 를 지우셔도 됩니다)"
+        fi
         # ★ 인텔 맥에 애플 실리콘 맥의 자료를 옮기면 AI 엔진(llm/llama-server)이 arm64 라 띄울 수 없다 — 할 일을 말한다.
         # ★ uname -m 이 아니라 하드웨어로 — Rosetta 로 연 터미널에서는 애플 실리콘 맥도 x86_64 라 답한다('AI 설치' 의 srv_ok 와 같다).
         if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ] && [ -f "$DIR/llm/llama-server" ] \
@@ -301,6 +316,11 @@ do_restore() {
                 echo "    원래 자료를 제자리로 되돌렸습니다(반쯤 복사된 것은 휴지통에 있습니다)."
             else
                 echo "    원래 자료는 휴지통에 있습니다: $TRASHED — 그 폴더를 $DIR 로 되돌려 놓으십시오."
+            fi
+        elif [ "$HAD_DATA" = "0" ]; then
+            # ★ 자료가 없던 맥(처음 깐 맥) — 되돌릴 것은 없지만 반쯤 복사된 것을 앱이 읽지 않게 비킨다(검토 r58).
+            if mv "$DIR" "$HOME/.Trash/${DATA_NAME}_복원실패_$(date +%Y%m%d_%H%M%S)" 2>/dev/null; then
+                echo "    반쯤 복사된 것은 휴지통으로 옮겼습니다 — 이 맥의 자료는 바뀌지 않았습니다."
             fi
         fi
         return 1

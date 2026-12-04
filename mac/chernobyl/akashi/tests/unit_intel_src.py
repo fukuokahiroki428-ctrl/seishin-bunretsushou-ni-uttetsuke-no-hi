@@ -161,8 +161,8 @@ def restore_behaviour() -> None:
             (stub / "pgrep").write_text("#!/bin/sh\nexit %d\n" % (0 if running else 1))
             (stub / "pgrep").chmod(0o755)
 
-        def run(answers: str = "2\n1\ny\n") -> str:
-            r = subprocess.run(["/bin/bash", str(t / "r.sh")], input=answers, capture_output=True, text=True,
+        def run(answers: str = "2\n1\ny\n", script: Path = t / "r.sh") -> str:
+            r = subprocess.run(["/bin/bash", str(script)], input=answers, capture_output=True, text=True,
                                env=dict(os.environ, HOME=str(home), PATH="%s:%s" % (stub, os.environ.get("PATH", ""))),
                                timeout=60)
             return r.stdout + r.stderr
@@ -188,9 +188,29 @@ def restore_behaviour() -> None:
               "복원: 지금 것은 휴지통으로 · software_render 는 이 맥의 것을 남긴다")
         setup()
         (home / "Desktop" / "ハンイシキ_백업_1" / "데이터" / "software_render").write_text("")
-        run()
-        check((sup / "Hanishiki" / "hanishiki_config.json").exists() and not (sup / "Hanishiki" / "software_render").exists(),
-              "복원: 백업에 딸려 온 software_render 는 그것이 없던 맥에 켜지 않는다")
+        out = run()
+        # ★ 같은 인텔 맥으로 되돌리는 경우(백업 뒤 원본을 휴지통으로 · macOS 재설치) 지우면 본 창이 다시 검다 — 남기고 알린다(검토 r58 2차)
+        check((sup / "Hanishiki" / "software_render").exists() and "백업에 든 software_render" in out,
+              "복원: 백업에 든 software_render 는 지우지 않고 남겼다고 알린다")
+        # 자료가 없던 맥에서 복사가 실패하면 반쯤 복사된 것을 앱이 읽지 않게 휴지통으로
+        setup()
+        bad = home / "Desktop" / "ハンイシキ_백업_1" / "데이터" / "archive_index.db"
+        bad.write_text("x")
+        bad.chmod(0)
+        out = run()
+        bad.chmod(0o644)
+        check("복원에 실패했습니다" in out and not (sup / "Hanishiki").exists()
+              and any(p.name.startswith("Hanishiki_복원실패_") for p in (home / ".Trash").iterdir()),
+              "복원: 자료가 없던 맥에서 실패하면 반쯤 복사된 것을 휴지통으로 비킨다")
+        # 백업 안에 복사된 이 파일로 열면 그 백업 자신을 고를 수 있다
+        setup()
+        inner = home / "Desktop" / "ハンイシキ_백업_1" / "r.sh"
+        inner.write_text(body, encoding="utf-8")
+        (home / "Desktop").rename(home / "Elsewhere")
+        out = run(script=home / "Elsewhere" / "ハンイシキ_백업_1" / "r.sh")
+        check("이 파일이 든 백업" in out and (sup / "Hanishiki" / "hanishiki_config.json").exists(),
+              "복원: 백업 안의 이 파일로 열면 그 백업을 찾는다(바탕화면 · 디스크 맨 위가 아니어도)")
+        (home / "Elsewhere").rename(home / "Desktop")
         setup()
         (sup / "Hanishiki").mkdir()
         (sup / "Hanishiki" / "keep.txt").write_text("x")
