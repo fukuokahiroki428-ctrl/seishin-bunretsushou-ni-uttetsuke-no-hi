@@ -457,6 +457,15 @@ void BlueskyCollector::collect(const QJsonObject &config, const std::atomic<bool
             totalMedia += media;
             noteResult(result, subType);
 
+            if (result.contains("gone")) {
+                // ★ 없는 계정(r58) — 오류가 아니라 '없음'. 대상 목록이 표시하고 다음 판부터 한동안 건너뛴다.
+                const QString g = result["gone"].toString();
+                m_backend->noteTrackGone(g);
+                m_backend->log(QString("@%1 — %2 · 이 계정은 다음 판부터 한동안 건너뜁니다(대상 목록에 표시)")
+                                   .arg(target, g == "deleted" ? QStringLiteral("없는 계정") : QStringLiteral("볼 수 없는 계정(") + g + ")"),
+                               "warning", "bluesky");
+                break;
+            }
             if (result.contains("error")) {
                 QString err = result["error"].toString();
                 if (count > 0)
@@ -469,6 +478,7 @@ void BlueskyCollector::collect(const QJsonObject &config, const std::atomic<bool
                 }
             } else {
                 m_backend->log(QString("%1 완료: %2건").arg(subType).arg(count), "success", "bluesky");
+                m_backend->noteTrackReached();   // 대상에 닿았다(r58)
             }
         }
 
@@ -509,7 +519,14 @@ void BlueskyCollector::collect(const QJsonObject &config, const std::atomic<bool
     // Send command and wait for completion (can take hours)
     QJsonObject result = sendCommand(cmd, isRunning, 24 * 3600 * 1000);  // 24h timeout
 
-    if (result.contains("error")) {
+    if (result.contains("gone")) {
+        // ★ 없는 계정(r58) — 위 '전체' 와 같다
+        const QString g = result["gone"].toString();
+        m_backend->noteTrackGone(g);
+        m_backend->log(QString("@%1 — %2 · 이 계정은 다음 판부터 한동안 건너뜁니다(대상 목록에 표시)")
+                           .arg(target, g == "deleted" ? QStringLiteral("없는 계정") : QStringLiteral("볼 수 없는 계정(") + g + ")"),
+                       "warning", "bluesky");
+    } else if (result.contains("error")) {
         noteResult(result, type);   // 중지 · 시간 초과여도 그때까지의 새 글 수 · 가장 새 글은 남긴다
         if (result["error"].toString() == QLatin1String("Stopped by user"))
             m_backend->log("중지했습니다 — 엑셀에 담지 못한 글은 다음 판에 다시 받습니다", "warning", "bluesky");   // 데몬은 명령 끝에서야 엑셀을 쓴다
@@ -517,6 +534,7 @@ void BlueskyCollector::collect(const QJsonObject &config, const std::atomic<bool
             m_backend->log("오류: " + result["error"].toString(), "error", "bluesky");
     } else {
         noteResult(result, type);
+        m_backend->noteTrackReached();   // 대상에 닿았다(r58)
         int count = result["count"].toInt(result["posts"].toInt(0));
         int media = result["media"].toInt(0);
         m_backend->log(QString("완료! %1: %2, Media: %3").arg(type).arg(count).arg(media), "success", "bluesky");

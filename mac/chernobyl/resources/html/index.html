@@ -349,6 +349,7 @@
         .tl-status.tl-error { color: var(--red); }
         .tl-status.tl-stopped { color: var(--text-secondary); }
         .tl-status.tl-rest { opacity: .65; }
+        .tl-status.tl-gone { color: var(--text-tertiary); text-decoration: line-through; }
         .batch-target-del:hover { background: rgba(255,59,48,0.08); }
         /* 대상별 옵션 확장 버튼 */
         .bti-expand {
@@ -3013,6 +3014,16 @@
                                     새 글이 2주 넘게 없던 계정은 쉰 날의 1/5 쯤 되는 간격으로만 받습니다(최대 30일). 반년 넘게 없으면 '쉬는 계정' 으로 보고 60일마다 봅니다.
                                     「보이는 것만 받기」 · 「오류 난 것만 다시」 는 쉬는 계정도 받습니다.
                                 </div>
+                                <div style="font-size:11.5px;color:var(--text-tertiary);margin-top:8px;line-height:1.6;">
+                                    없는 계정(지워짐 · 정지 · 비활성)은 자동으로 알아봅니다 — 트위터 · 블루스카이 · 텀블러가 '없다' 고 확실히 답한 대상은 목록에 표시하고,
+                                    전체 받기에서 건너뛴 채 7일 · 30일 · 90일 뒤에 다시 확인합니다(돌아오면 표시가 풀립니다). 네트워크 · 로그인 오류는 '없음' 으로 보지 않습니다.
+                                    지금 다시 확인하려면 그 대상만 보이게 한 뒤 「보이는 것만 받기」.
+                                </div>
+                                <label class="option-item" style="margin-top:10px;"><input type="checkbox" id="settings-chrome-minimize" checked onchange="onChromeMinimizeToggle(this)"> 캡처용 Chrome 창을 자동으로 최소화</label>
+                                <div style="font-size:11.5px;color:var(--text-tertiary);margin-top:4px;line-height:1.6;">
+                                    켜 두면 캡처 · 진짜 Chrome 수집에 쓰는 Chrome 창을 띄우자마자 내려 둡니다. 끄면 창이 보이는 채로 둡니다(포커스는 이 앱으로 돌려줍니다).
+                                    다음에 Chrome 을 띄울 때부터 적용됩니다.
+                                </div>
                             </div>
                             <!-- ★ 사용자 정보 내보내기 / 불러오기 — 계정 + 경로 + 폼 + 토큰 통째 백업/복원 -->
                             <div class="section" data-group="storage">
@@ -3914,6 +3925,7 @@
             else if (f === 'never') v = v.filter(x => !x.entry.last);
             else if (f === 'opts') v = v.filter(x => x.entry.options && Object.keys(x.entry.options).length);
             else if (f === 'rest') { const now = Date.now(); v = v.filter(x => { const q = _tlQuiet(x.entry, now, plat); return q && q.skip; }); }
+            else if (f === 'gone') v = v.filter(x => x.entry.gone);
             else if (f === 'fresh') v = v.filter(x => x.entry.last && x.entry.last.fresh > 0);
             else if (f.startsWith('group:')) { const g = f.slice(6); v = v.filter(x => (x.entry.group || '') === g); }
             const lastAt = x => (x.entry.last && x.entry.last.at) || 0;
@@ -3944,7 +3956,33 @@
                 getTime: () => u.getTime() - 9 * 3600e3,   // 그 순간(보통의 epoch 밀리초)
             };
         };
+        // ── 없는 계정(r58 — 사용자 2026-12-05: 지워진 계정에 판마다 요청을 넣지 않게). 플랫폼이 '없다' 고 확실히 답한 대상만 —
+        //   네트워크 · 로그인 오류는 아니다. 전체 받기에서 건너뛰고 7일 · 30일 · 90일 뒤 다시 확인한다(돌아오면 표시가 풀린다).
+        //   「보이는 것만 받기」 · 「오류 난 것만 다시」 처럼 고른 판은 건너뛰지 않는다 — 지금 바로 다시 확인하는 길.
+        function _tlGoneLabel(reason) {
+            const r = String(reason || '');
+            return r === 'deleted' ? '없는 계정' : r === 'suspended' ? '정지된 계정' : r === 'deactivated' ? '비활성 계정'
+                 : r === 'takedown' ? '내려간 계정' : '볼 수 없는 계정' + (r && r !== 'unavailable' ? '(' + r + ')' : '');
+        }
+        function _tlGoneDue(entry, now) {
+            const g = entry && entry.gone;
+            if (!g || !g.at) return null;
+            const checks = Math.max(1, g.checks || 1);
+            const days = checks <= 1 ? 7 : checks === 2 ? 30 : 90;
+            const due = g.at + days * 86400000;
+            return { due, days, skip: (now || Date.now()) < due };
+        }
         function _tlFillStatus(el, entry, plat) {
+            if (entry.gone) {
+                const gd = _tlGoneDue(entry);
+                el.className = 'tl-status tl-gone';
+                el.textContent = _tlGoneLabel(entry.gone.reason);
+                el.title = _tlGoneLabel(entry.gone.reason) + ' — ' + new Date(entry.gone.since || entry.gone.at).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'})
+                    + '부터 · 확인 ' + (entry.gone.checks || 1) + '번\n전체 받기에서는 건너뜁니다'
+                    + (gd ? ' · 다음 확인: ' + new Date(gd.due).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'}) : '')
+                    + '\n지금 다시 확인하려면 이 대상만 보이게 한 뒤 「보이는 것만 받기」(받아지면 표시가 풀립니다)';
+                return;
+            }
             const l = entry.last;
             const qz = _collectPrefs.quietSkip ? _tlQuiet(entry, Date.now(), plat) : null;
             el.className = 'tl-status' + (l ? ' tl-' + l.status : '') + (qz && qz.skip ? ' tl-rest' : '');
@@ -4007,6 +4045,16 @@
             }
             if (meta.newest > 0) entry.newest = Math.max(entry.newest || 0, meta.newest);
             if (l.fresh > 0) entry.newAt = l.at;
+            // 없는 계정(r58) — 표시하고 확인 횟수를 센다. 끝까지 받은 판이면(돌아온 계정) 표시를 걷는다.
+            if (meta.gone) {
+                const old = entry.gone || {};
+                entry.gone = { reason: String(meta.gone), since: old.since || l.at, at: l.at, checks: (old.checks || 0) + 1 };
+                l.status = 'gone';
+                if (mm.states[k] === 'error') { mm.states[k] = 'done'; updateMultiProgress(plat); }
+            } else if (entry.gone && meta.reached && l.status !== 'stopped') {
+                // 대상에 실제로 닿은 판만 표시를 걷는다(검토 r58 — 미디어 하나 실패 같은 작은 오류는 상관없고, 멈춘 판 · 대상을 못 본 판은 아니다)
+                delete entry.gone;
+            }
             const dk = _TARGET_DOM_KEY[plat] || plat;
             const list = document.getElementById(dk + '-target-list');
             const i = (platformTargets[plat] || []).indexOf(entry);
@@ -4091,7 +4139,7 @@
             }
             const fsel = tools.querySelector('.tl-filter');
             const opts = [['all', '모두 보기'], ['on', '켜진 것'], ['off', '꺼진 것'], ['error', '오류 난 것'], ['never', '아직 안 받은 것'], ['opts', '옵션 바꾼 것'],
-                ['fresh', '지난번에 새 글 있던 것'], ['rest', '뜸해서 이번엔 쉬는 것']]
+                ['fresh', '지난번에 새 글 있던 것'], ['rest', '뜸해서 이번엔 쉬는 것'], ['gone', '없는 계정(지워짐 · 정지)']]
                 .concat(groups.map(g => ['group:' + g, '묶음: ' + g]));
             const want = opts.some(o => o[0] === st.filter) ? st.filter : 'all';
             st.filter = want;
@@ -4528,7 +4576,7 @@
             const clean = stripAt ? v.replace(/^@/,'') : v;
             const ent = platformTargets[plat][idx];
             // ★ 다른 계정이 되면 지난 계정의 받은 기록 · 활동 시각을 지운다 — 남아 있으면 새 계정이 '뜸한 계정' 으로 몇십 일 건너뛰어졌다(검토)
-            if (_tlKey(plat, ent.target) !== _tlKey(plat, clean)) { delete ent.last; delete ent.newest; delete ent.newAt; }
+            if (_tlKey(plat, ent.target) !== _tlKey(plat, clean)) { delete ent.last; delete ent.newest; delete ent.newAt; delete ent.gone; }
             ent.target = clean;
             saveConfig();
             appendLog('대상 수정: #'+(idx+1)+' → '+clean, 'info', plat==='bluesky'?'bsky':plat);
@@ -4832,12 +4880,26 @@
             const total = pool.length;
             const skipped = total - items.length;
             let restNote = '';
+            // ★ 없는 계정(r58) — 전체 받기에서는 다시 확인할 때까지 건너뛴다(고른 판은 건너뛰지 않는다 — 지금 다시 확인하는 길)
+            if (!Array.isArray(only)) {
+                const now = Date.now(), gone = [];
+                items = items.filter(function(e){ const g = _tlGoneDue(e, now); if (g && g.skip) { gone.push(g); return false; } return true; });
+                if (gone.length) {
+                    restNote += ' · 없는 계정 ' + gone.length + '개 건너뜀';
+                    if (!items.length) {
+                        appendLog('켜진 대상이 모두 없는 계정(지워짐 · 정지)이라 이번엔 받지 않습니다 — 다음 확인: '
+                            + new Date(Math.min.apply(null, gone.map(g => g.due))).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'})
+                            + ' · 지금 확인하려면 「보이는 것만 받기」', 'info', plat === 'bluesky' ? 'bsky' : plat);
+                        return true;
+                    }
+                }
+            }
             if (!Array.isArray(only) && _collectPrefs.quietSkip) {
                 const now = Date.now(), rest = [];
                 items = items.filter(function(e){ const q = _tlQuiet(e, now, plat); if (q && q.skip) { rest.push(q); return false; } return true; });
                 if (rest.length) {
                     const next = Math.min.apply(null, rest.map(q => q.due));
-                    restNote = ' · 뜸한 계정 ' + rest.length + '개는 이번엔 쉼(다음: ' + new Date(next).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'}) + ')';
+                    restNote += ' · 뜸한 계정 ' + rest.length + '개는 이번엔 쉼(다음: ' + new Date(next).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'}) + ')';
                     if (!items.length) {
                         appendLog('켜진 대상이 모두 뜸한 계정이라 이번엔 쉽니다 — 다음: ' + new Date(next).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'})
                             + ' · 지금 받으려면 「보이는 것만 받기」', 'info', plat === 'bluesky' ? 'bsky' : plat);
@@ -5343,6 +5405,8 @@
                 }
                 // yt-dlp 자동 업데이트 토글 복원
                 {
+                    const cm = document.getElementById('settings-chrome-minimize');
+                    if (cm) cm.checked = (typeof config.captureChromeMinimize === 'boolean') ? config.captureChromeMinimize : true;  // 기본 켬
                     const yt = document.getElementById('ytdlp-auto-update');
                     if (yt) yt.checked = (typeof config.ytDlpAutoUpdate === 'boolean') ? config.ytDlpAutoUpdate : true;  // 기본 ON
                 }
@@ -5759,6 +5823,11 @@
         function stopBackupUi() {
             if (!confirm('백업 중지\n\n진행 중인 모든 백업 워커를 즉시 종료합니다.\n(활성 cp 프로세스도 강제 kill — 부분 복사된 파일은 다음 호출 시 자동 재시도)\n\n중지하시겠습니까?')) return;
             if (backend && backend.stopBackup) backend.stopBackup();
+        }
+        function onChromeMinimizeToggle(cb) {
+            if (typeof backend !== 'undefined' && backend.saveConfig)
+                backend.saveConfig(JSON.stringify({ captureChromeMinimize: !!cb.checked }));
+            appendLog('캡처용 Chrome 창 자동 최소화: ' + (cb.checked ? '켬' : '끔') + ' — 다음에 Chrome 을 띄울 때부터', 'info', 'settings');
         }
         function onNasAutoReconnectToggle(cb) {
             if (backend && backend.saveConfig) {
@@ -7665,8 +7734,13 @@
             naikakukaiWatches.forEach((w,i) => {
                 const plName = {twitter:'Twitter', bluesky:'Bluesky', tumblr:'Tumblr', niconico:'ニコニコ'}[w.platform] || w.platform;
                 const own = _nkSummary(w.platform, w.options || {});
+                const gd = w.gone ? _tlGoneDue(w) : null;
+                const goneTag = w.gone ? '<span class="nk-own" style="text-decoration:line-through" title="'
+                    + _tlEsc(_tlGoneLabel(w.gone.reason) + ' — 다시 확인할 때까지 건너뜁니다' + (gd ? ' · 다음 확인: ' + new Date(gd.due).toLocaleDateString(undefined, {timeZone: 'Asia/Tokyo'}) : '')
+                             + ' · 지금 다시 보려면 삭제 후 다시 추가하고 내각회를 다시 시작')
+                    + '">' + _tlEsc(_tlGoneLabel(w.gone.reason)) + '</span>' : '';
                 html += `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-bottom:1px solid var(--border); font-size:13px;">
-                    <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${plName} / <b>${_tlEsc(w.target)}</b>${own ? '<span class="nk-own" title="이 대상만 따로 정한 옵션">' + _tlEsc(own) + '</span>' : ''}</span>
+                    <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${plName} / <b>${_tlEsc(w.target)}</b>${own ? '<span class="nk-own" title="이 대상만 따로 정한 옵션">' + _tlEsc(own) + '</span>' : ''}${goneTag}</span>
                     <span style="display:flex; gap:6px; flex:0 0 auto;">
                         <button class="btn btn-secondary btn-sm" onclick="openNaikakukaiWatchOptions(${i})" title="이 대상만 따로 받을 옵션">옵션</button>
                         <button class="btn btn-secondary btn-sm" onclick="removeNaikakukaiWatch(${i})">삭제</button>
@@ -7675,6 +7749,14 @@
             });
             box.innerHTML = html;
         }
+        // 内閣会 감시 대상이 없는 계정으로 판정됐다 · 풀렸다(r58) — 백엔드가 알린다. 이 목록이 주인이라 여기에 적고 저장한다.
+        window._nkGone = function(platform, target, gone) {
+            const w = naikakukaiWatches.find(x => x.platform === platform && x.target === target);
+            if (!w) return;
+            if (gone) w.gone = gone; else delete w.gone;
+            if (typeof renderNaikakukaiList === 'function') renderNaikakukaiList();
+            saveConfig();
+        };
         function addNaikakukaiWatch() {
             const platform = document.getElementById('naikakukai-platform').value;
             const target = document.getElementById('naikakukai-target').value.trim();

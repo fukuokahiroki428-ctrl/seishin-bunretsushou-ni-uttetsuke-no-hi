@@ -458,8 +458,14 @@ def handle(args):
         logreq({"action": a, "rate_limited": True})
         return {"status": 429, "body": {}}
     if a == "user_by_screen_name":
-        logreq({"action": a, "screen_name": args.get("screen_name")})
-        return {"status": 200, "body": {"data": {"user": {"result": user_obj(st, args.get("screen_name"))}}}}
+        sn = args.get("screen_name") or ""
+        logreq({"action": a, "screen_name": sn})
+        # r58 — 없는 대상: 지워진 계정은 200 + 빈 data, 정지된 계정은 200 + UserUnavailable(진짜 X 의 모양)
+        if sn.startswith("gone_deleted"):
+            return {"status": 200, "body": {"data": {}}}
+        if sn.startswith("gone_susp"):
+            return {"status": 200, "body": {"data": {"user": {"result": {"__typename": "UserUnavailable", "reason": "Suspended"}}}}}
+        return {"status": 200, "body": {"data": {"user": {"result": user_obj(st, sn)}}}}
     if a == "search":
         return suspended_search_reply(st, args) if suspended(st) else do_search(st, args)
     if a == "account_status":

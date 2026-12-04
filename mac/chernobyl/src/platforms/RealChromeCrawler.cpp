@@ -571,7 +571,15 @@ void RealChromeCrawler::start(std::function<void(bool)> done)
                 //     가 있어도. 스크립트 · 타이머는 돌므로 스크롤 · SingleFile 은 되지만, 그리기에 기대는 것(rAF · IntersectionObserver)은
                 //     새 문서마다 심는 스크립트(__hkTickIO · rAF 대체)가 대신한다. 탭이 얼거나 버려지는 것은 명령마다의 시간 제한 ·
                 //     Inspector.detached 로 끝낸다. 예전 판의 '그래도 visible 로 남는다' 는 더는 맞지 않는다.
-                if (m_startMinimized && m_chromeProc) {
+                // ★ 설정의 '캡처용 Chrome 창 자동 최소화'(r58 — 사용자가 고른다). 끄면 창을 그대로 두고 우리 앱으로 포커스만 돌려준다.
+                const bool minimizeOn = m_startMinimized
+                    && (!m_backend || !m_backend->config() || m_backend->config()->captureChromeMinimize());
+                if (!minimizeOn && m_chromeProc) {
+                    QPointer<QWindow> back = m_refocusAfterLaunch;
+                    m_refocusAfterLaunch = nullptr;
+                    if (back) { back->raise(); back->requestActivate(); }
+                }
+                if (minimizeOn && m_chromeProc) {
                     QPointer<QWindow> back = m_refocusAfterLaunch;
                     m_refocusAfterLaunch = nullptr;
                     setWindowMinimized(true, [this, back](bool ok) {

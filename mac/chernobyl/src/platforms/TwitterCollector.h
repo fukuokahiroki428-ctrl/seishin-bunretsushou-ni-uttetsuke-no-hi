@@ -209,6 +209,9 @@ private:
     bool m_allKnownSnapshotSet = false;
     QStringList m_runReplyIds;           // 이번 판(전체면 하위 판 모두)에 새로 받은 답글 ID — Phase 4(대화 미디어)가 읽는다(r56: 저장이 비운 버퍼를 읽던 것)
     bool m_lastThreadClean = false;      // 마지막 스레드 판(type=thread)이 끊김 없이 다 봤나 — 스레드 자동탐지가 '다 엮음' 으로 적을지 가른다(r56, 검토 B-1)
+    // ★ 대상 계정이 X 에 '없다' 고 확실히 답한 까닭(r58) — deleted(지워짐 · 없는 아이디) · suspended 등 UserUnavailable 의 reason.
+    //   네트워크 · 데몬 · HTTP 오류로 못 찾은 것은 비워 둔다(그것은 '없음' 이 아니다). getUserByScreenName 이 채운다.
+    QString m_lastUserGone;
     bool m_subUserMissing = false;       // '전체' 의 하위 판이 사용자를 찾지 못했다 — '전체' 를 멈춘다(r56: 하위 판 사이의 다시 찾기를 뺐다)
     QSet<QString> m_allArmedLists;       // '전체' 판을 시작할 때 있던 tw_tweets_* 표시(search · timeline · replies) — 하위 판이 나눠 쓴다
     QString m_currentTarget;

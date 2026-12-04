@@ -291,6 +291,29 @@ def put_walk_failures(d, kind, ids):
         pass
 
 
+def profile_gone(e):
+    """프로필 조회 실패가 '그 계정이 없다' 는 확실한 답인가(r58) — 'deleted' · 'deactivated' · 'takedown' 또는 None.
+
+    atproto 는 XRPC 400 을 BadRequestError 로 던지고, 응답 본문의 error · message 로 까닭을 알린다:
+      InvalidRequest + 'Profile not found'(지워짐 · 없는 핸들) · AccountDeactivated · AccountTakedown.
+    네트워크 · 시간 초과 · 로그인(401) · 서버 오류(5xx)는 '없음' 이 아니다 — None.
+    """
+    resp = getattr(e, 'response', None)
+    content = getattr(resp, 'content', None)
+    code = getattr(resp, 'status_code', None)
+    err = str(getattr(content, 'error', '') or '')
+    msg = str(getattr(content, 'message', '') or '')
+    if code not in (None, 400):
+        return None
+    if err == 'AccountTakedown':
+        return 'takedown'
+    if err == 'AccountDeactivated':
+        return 'deactivated'
+    if err == 'InvalidRequest' and 'profile not found' in msg.lower():
+        return 'deleted'
+    return None
+
+
 def iso_to_ms(s):
     """'2024-05-01T12:34:56.789Z' → 1970 부터의 밀리초(UTC). 못 읽으면 0."""
     if not s:
@@ -1139,7 +1162,8 @@ def main():
                     except: pass
         except Exception as e:
             log(f"Profile error: {e}")
-            return {"error": str(e)}
+            g = profile_gone(e)
+            return {"error": str(e), "gone": g} if g else {"error": str(e)}
 
         # 프로필을 받은 뒤에 — 받지 못하고 돌아가면 표시만 지워 다음 판이 괜히 끝까지 보았다
         armed = walk_kind in take_walk_marks(excel_dir, "bs_posts_")   # 다른 범위의 표시도 함께 지운다
@@ -1328,7 +1352,8 @@ def main():
             profile = client.get_profile(actor=api_handle)
             user_did = profile.did
         except Exception as e:
-            return {"error": str(e)}
+            g = profile_gone(e)
+            return {"error": str(e), "gone": g} if g else {"error": str(e)}
         # ★ 좋아요는 그 계정 자신만 볼 수 있다(getActorLikes 는 actor 가 묻는 계정이어야 한다). 남의 계정이면 묻지 않고 넘어간다 —
         #   묻던 때는 늘 거절당해, '전체' 로 받는 대상 목록이 블루스카이 대상을 모두 ✕ 로 적었다(검토). 로그인한 계정이 여럿이면
         #   그 대상 자신으로 로그인한 계정으로 묻는다. 계정 정보(me)를 모르는 옛 꾸러미면 예전처럼 지금 계정으로 묻는다.

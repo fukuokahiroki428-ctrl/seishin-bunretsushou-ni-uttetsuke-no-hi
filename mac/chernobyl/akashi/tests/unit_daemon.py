@@ -335,6 +335,32 @@ def main() -> int:
     except ImportError as e:
         print("  - x_session 을 불러오지 못해 기능 플래그 확인은 건너뜀:", e)
 
+    # G — 블루스카이 '없는 계정'(r58): XRPC 400 의 error · message 로만 가르고, 네트워크 · 로그인 · 서버 오류는 '없음' 이 아니다
+    spec = importlib.util.spec_from_file_location("bluesky_daemon_ut", TOOLS / "bluesky_daemon.py")
+    bmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bmod)
+
+    class _C:
+        def __init__(self, error, message):
+            self.error, self.message = error, message
+
+    class _R:
+        def __init__(self, code, error='', message=''):
+            self.status_code, self.content = code, _C(error, message)
+
+    class _E(Exception):
+        def __init__(self, resp=None):
+            super().__init__('x')
+            self.response = resp
+
+    pg = bmod.profile_gone
+    got = [pg(_E(_R(400, 'InvalidRequest', 'Profile not found'))), pg(_E(_R(400, 'AccountDeactivated', 'x'))),
+           pg(_E(_R(400, 'AccountTakedown', 'x'))), pg(_E(_R(400, 'InvalidRequest', 'Error: actor must be a valid did'))),
+           pg(_E(_R(401, 'AuthMissing', 'x'))), pg(_E(_R(502, 'InvalidRequest', 'Profile not found'))), pg(_E(None)),
+           pg(Exception('timed out'))]
+    check("G1 블루스카이 없는 계정 — 지워짐 · 비활성 · 내려감만 '없음', 잘못된 핸들 · 401 · 502 · 네트워크는 아님",
+          got == ['deleted', 'deactivated', 'takedown', None, None, None, None, None], got)
+
     shutil.rmtree(data_dir, ignore_errors=True)
     return check.summary()
 

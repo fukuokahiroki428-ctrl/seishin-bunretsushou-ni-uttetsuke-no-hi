@@ -319,6 +319,72 @@ def main() -> int:
                 const f = {target:'ig2', options:{type:'posts'}, newest: now - 90*D, last:{at: now - D, status:'done'}};
                 return [_tlQuiet(e, now, 'instagram'), !!(_tlQuiet(f, now, 'instagram') || {}).skip]; })()""")
             check('인스타 스토리를 받는 대상은 뜸해도 쉬지 않는다(게시물만이면 쉰다)', ig == [None, True], ig)
+            # 11) 없는 계정(r58 — 사용자 2026-12-05) — 판 결과의 gone 으로 표시 · 전체 받기에서 건너뜀 · 고른 판은 받음 · 돌아오면 풀림
+            gn = p.eval("""(function(){
+                const orig = backend.startCollection, got = [];
+                backend.startCollection = function(j){ got.push(JSON.parse(j).target); };
+                try {
+                    platformTargets.bluesky = [{target:'gone.bsky.social', enabled:true, accountIdx:'all', options:{}},
+                                              {target:'live.bsky.social', enabled:true, accountIdx:'all', options:{}}];
+                    renderPlatformTargetList('bluesky');
+                    startPlatformMulti('bluesky');
+                    updateStats(0, 0, '완료', 'bluesky#0'); updateStats(3, 1, '완료', 'bluesky#1');
+                    _tlTrackEnd('bluesky#0', {errors: 0, gone: 'deleted', target: 'gone.bsky.social', stopped: false});
+                    _tlTrackEnd('bluesky#1', {errors: 0, fresh: 1, target: 'live.bsky.social', stopped: false});
+                    const g = platformTargets.bluesky[0];
+                    const chip = (document.querySelector('#bsky-target-list .batch-target-item[data-tidx="0"] .tl-status') || {}).textContent || '';
+                    const mark = [g.gone && g.gone.reason, g.gone && g.gone.checks, g.last.status, chip];
+                    delete _multis.bluesky; setRunning('bluesky', false); got.length = 0;
+                    _tlSetFilter('bluesky', 'gone');
+                    const shown = Array.from(document.querySelectorAll('#bsky-target-list .batch-target-item')).map(e => +e.dataset.tidx);
+                    _tlSetFilter('bluesky', 'error');
+                    const inErr = document.querySelectorAll('#bsky-target-list .batch-target-item').length;
+                    _tlSetFilter('bluesky', 'all');
+                    startPlatformMulti('bluesky');
+                    const full = got.slice(); got.length = 0;
+                    delete _multis.bluesky; setRunning('bluesky', false);
+                    _tlRunSubset('bluesky', 'visible');
+                    const subset = got.slice(); got.length = 0;
+                    // 다시 확인해 받아지면(돌아온 계정) 표시가 풀린다
+                    // 대상에 닿지 못한 판(reached 없음 — 멈춤 · 프록시 없음 등)은 표시를 걷지 않는다
+                    updateStats(0, 0, '완료', 'bluesky#0');
+                    _tlTrackEnd('bluesky#0', {errors: 0, target: 'gone.bsky.social', stopped: false});
+                    const kept = !!platformTargets.bluesky[0].gone;
+                    // 닿았으면 미디어 하나가 실패해도(오류 1) 걷는다
+                    updateStats(2, 0, '완료', 'bluesky#0');
+                    _tlTrackEnd('bluesky#0', {errors: 1, fresh: 2, reached: true, target: 'gone.bsky.social', stopped: false});
+                    const cleared = kept && !platformTargets.bluesky[0].gone;
+                    delete _multis.bluesky; setRunning('bluesky', false);
+                    // 7일 지난 표시는 전체 받기에서도 다시 확인한다 · 두 번째 확인 뒤엔 30일
+                    const D = 86400000, now = Date.now();
+                    const due1 = _tlGoneDue({gone:{reason:'deleted', at: now - 8*D, checks: 1}}, now);
+                    const due2 = _tlGoneDue({gone:{reason:'suspended', at: now - 8*D, checks: 2}}, now);
+                    return [mark, shown, inErr, full, subset, cleared, due1.skip, due2.skip, _tlGoneLabel('suspended')];
+                } finally { backend.startCollection = orig; } })()""")
+            check("없는 계정 — gone 판 결과로 표시('없는 계정') · 보기 '없는 계정' · 오류 보기엔 안 듦",
+                  gn and gn[0][:3] == ['deleted', 1, 'gone'] and gn[0][3] == '없는 계정' and gn[1] == [0] and gn[2] == 0, gn and gn[:3])
+            check('없는 계정 — 전체 받기에선 건너뛰고 「보이는 것만 받기」 는 받으며, 대상에 닿은 판에서만 표시가 풀린다',
+                  gn and gn[3] == ['live.bsky.social'] and gn[4] == ['gone.bsky.social', 'live.bsky.social'] and gn[5] is True, gn and gn[3:6])
+            check('없는 계정 다시 확인 — 첫 표시는 7일 뒤(지나면 받음) · 두 번째는 30일 · 정지 이름', gn and gn[6:] == [False, True, '정지된 계정'], gn and gn[6:])
+            # 12) 内閣会 감시 대상의 없는 계정 표시 — 백엔드가 _nkGone 으로 알리면 목록에 적고 설정에 남긴다
+            nk = p.eval("""(function(){
+                naikakukaiWatches = [{platform:'twitter', target:'nobody_here', path:'~/Downloads'}];
+                renderNaikakukaiList();
+                _nkGone('twitter', 'nobody_here', {reason:'deleted', at: Date.now(), since: Date.now(), checks: 1});
+                const a = JSON.stringify(naikakukaiWatches[0].gone || null);
+                const txt = (document.getElementById('naikakukai-list') || document.body).innerText.includes('없는 계정');
+                _nkGone('twitter', 'nobody_here', null);
+                const b = !naikakukaiWatches[0].gone;
+                naikakukaiWatches = []; renderNaikakukaiList(); saveConfig();
+                return [JSON.parse(a).reason, txt, b]; })()""")
+            check('内閣会 — 없는 계정 표시가 목록에 붙고 풀린다', nk == ['deleted', True, True], nk)
+            # 13) 캡처용 Chrome 창 자동 최소화(r58 — 사용자가 고른다) — 기본 켬 · 끄면 설정 파일에 false
+            cm0 = p.eval("document.getElementById('settings-chrome-minimize').checked")
+            p.eval("(function(){ const c = document.getElementById('settings-chrome-minimize'); c.checked = false; onChromeMinimizeToggle(c); })()")
+            got_cm = cfg_wait('captureChromeMinimize', False)
+            p.eval("(function(){ const c = document.getElementById('settings-chrome-minimize'); c.checked = true; onChromeMinimizeToggle(c); })()")
+            got_cm2 = cfg_wait('captureChromeMinimize', True)
+            check('캡처용 Chrome 자동 최소화 — 기본 켬 · 끄고 켠 값이 설정 파일에 남는다', cm0 is True and got_cm is False and got_cm2 is True, (cm0, got_cm, got_cm2))
             errs = C.page_errors(p)
             check('화면 JS 오류 없음', not errs, errs[:2])
     except Exception as e:  # noqa: BLE001 — 시험 도중의 어떤 실패도 판정 한 줄로

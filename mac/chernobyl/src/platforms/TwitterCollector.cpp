@@ -1000,6 +1000,7 @@ static QJsonObject defaultFeatures()
 
 QJsonObject TwitterCollector::getUserByScreenName(const QString &screenName)
 {
+    m_lastUserGone.clear();
     QJsonObject cmd;
     cmd["action"] = "user_by_screen_name";
     cmd["screen_name"] = screenName;
@@ -1064,6 +1065,42 @@ QJsonObject TwitterCollector::getUserByScreenName(const QString &screenName)
 
     QJsonObject body = resp["body"].toObject();
     QJsonObject result = body["data"].toObject()["user"].toObject()["result"].toObject();
+    // ★ 정지 · 보류된 대상(r58) — X 는 200 + result{__typename:"UserUnavailable", reason:"Suspended"} 를 준다. 예전엔 비어 있지 않으니
+    //   '찾음' 으로 보고 rest_id 없이(빈 사용자 ID 로) 검색 · 타임라인을 계속 물었다. 없는 계정으로 다룬다.
+    if (result.value("__typename").toString() == QLatin1String("UserUnavailable")) {
+        const QString reason = result.value("reason").toString().trimmed().toLower();
+        m_lastUserGone = reason.isEmpty() ? QStringLiteral("unavailable") : reason;
+        m_backend->log(QString("@%1 — X 가 이 계정을 볼 수 없다고 답했습니다(%2)").arg(screenName, m_lastUserGone), "warning", "twitter");
+        return QJsonObject();
+    }
+    if (result.isEmpty()) {
+        // ★ 지워진 · 없는 아이디(r58) — 200 + data 가 비어 있다(오류 목록 없이). 오류 목록이 있으면(요청 · 인증 문제) '없음' 이 아니다.
+        //   한 번만 보고 정하지 않는다 — 3초 뒤 한 번 더 물어 그래도 비어 있을 때만 '지워짐' 으로 적는다.
+        const bool definite = body.contains("data") && !body.contains("errors")
+                              && body["data"].toObject()["user"].toObject().value("result").isUndefined();
+        if (definite) {
+            QThread::sleep(3);
+            const QJsonObject again = sendDaemonCommand(cmd);
+            const QJsonObject b2 = again["body"].toObject();
+            const QJsonObject r2 = b2["data"].toObject()["user"].toObject()["result"].toObject();
+            if (!again.contains("error") && again["status"].toInt() == 200 && b2.contains("data") && !b2.contains("errors")
+                && b2["data"].toObject()["user"].toObject().value("result").isUndefined()) {
+                m_lastUserGone = QStringLiteral("deleted");
+                m_backend->log(QString("@%1 — X 에 이 계정이 없습니다(지워졌거나 아이디가 바뀜)").arg(screenName), "warning", "twitter");
+                return QJsonObject();
+            }
+            // ★ 다시 물은 답이 제대로 왔으면 그것을 쓴다(검토 r58 — 첫 답만 잠깐 비었던 살아 있는 계정을 '못 찾음' 으로 끝내지 않게)
+            if (!again.contains("error") && again["status"].toInt() == 200 && !r2.isEmpty()) {
+                if (r2.value("__typename").toString() == QLatin1String("UserUnavailable")) {
+                    const QString reason = r2.value("reason").toString().trimmed().toLower();
+                    m_lastUserGone = reason.isEmpty() ? QStringLiteral("unavailable") : reason;
+                    m_backend->log(QString("@%1 — X 가 이 계정을 볼 수 없다고 답했습니다(%2)").arg(screenName, m_lastUserGone), "warning", "twitter");
+                    return QJsonObject();
+                }
+                result = r2;
+            }
+        }
+    }
     if (result.isEmpty()) {
         m_backend->log("API returned empty user data", "error", "twitter");
         QString bodyStr = resp["body"].toString();
@@ -4290,13 +4327,25 @@ void TwitterCollector::collect(const QJsonObject &config, const std::atomic<bool
                            _prelimType == "list"|| _prelimType == "community");
     // ★ 검색을 쓰는 종류면 데몬이 뜬 바로 뒤 이 계정의 X 상태를 묻는다(판마다 계정당 한 번 — 정지면 검색에서 뺀다, r56).
     //   다른 계정은 돌려 쓸 때 searchTweets 가 처음 묻는다.
-    if (_prelimType == "tweets" || _prelimType == "media" || _prelimType == "replies" || _prelimType == "narrow"
-        || _prelimType == "all" || (_prelimType == "tweets_api" && mode == "period"))
-        checkAccountStatus(0);
+    const bool wantAccountStatus = (_prelimType == "tweets" || _prelimType == "media" || _prelimType == "replies"
+        || _prelimType == "narrow" || _prelimType == "all" || (_prelimType == "tweets_api" && mode == "period"));
 
     QJsonObject user;
     if (!skipUserLookup) {
         user = getUserByScreenName(target);
+        if (user.isEmpty() && !m_lastUserGone.isEmpty()) {
+            // ★ 없는 계정(r58) — 오류가 아니라 '없음' 으로 알린다. 대상 목록이 이 계정을 표시하고 다음 판부터 한동안 건너뛴다
+            //   (지워진 계정에 판마다 요청을 되풀이하지 않게). 계정이 돌아오면 다시 확인할 때 표시가 풀린다.
+            // ★ '전체' 의 하위 판은 표시하지 않는다(검토 r58) — 윗판이 이미 찾아 받은 계정을 하위 판의 한 번 빈 답으로 지우지 않게.
+            if (!isSubCall) m_backend->noteTrackGone(m_lastUserGone);
+            m_backend->log(QString("@%1 — %2 · 이 계정은 다음 판부터 한동안 건너뜁니다(대상 목록에 표시)")
+                               .arg(target, m_lastUserGone == "deleted" ? QStringLiteral("없는 계정") : QStringLiteral("볼 수 없는 계정(") + m_lastUserGone + ")"),
+                           "warning", "twitter");
+            m_backend->log("Complete.", "info", "twitter");
+            if (isSubCall) m_subUserMissing = true;
+            else stopDaemon();
+            return;
+        }
         if (user.isEmpty()) {
             m_backend->log("사용자를 찾을 수 없습니다: @"+ target, "error", "twitter");
             m_backend->log("아이디를 확인해주세요.", "info", "twitter");
@@ -4306,6 +4355,11 @@ void TwitterCollector::collect(const QJsonObject &config, const std::atomic<bool
             return;
         }
     }
+
+    // 대상에 닿았다(r58) — 이 판으로 '없는 계정' 표시를 걷어도 된다는 확실한 표시
+    if (!skipUserLookup && !user.isEmpty() && !isSubCall) m_backend->noteTrackReached();
+    // ★ 우리 계정의 X 상태는 대상이 있는 것을 확인한 뒤에 묻는다(r58 — 없는 대상에 요청 하나를 덜 쓴다)
+    if (wantAccountStatus) checkAccountStatus(0);
 
     QJsonObject userLegacy = xUserLegacy(user);   // 2026-08 legacy 없는 모양도 채운다
     // 대상이 고정한 트윗 — 검색이 먼저 받아도 엑셀 종류 앞에 📌 가 붙게(standardTweetRow, r56)

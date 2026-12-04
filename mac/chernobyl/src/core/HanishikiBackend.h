@@ -391,8 +391,14 @@ public:
     void noteTrackNewest(qint64 msSinceEpoch);  // 그 계정의 가장 새 글 시각 — 큰 것을 둔다
     void noteTrackEarlyStop(int knownStreak);
     void noteCollectionFatal();                 // 하위 수집이 통째로 실패했다(공용 m_collectionErrorCount + 이 트랙의 fatal)   // 이미 받은 글이 이어져 일찍 멈췄다
+    // 대상 계정이 그 플랫폼에 '없다' 고 확실히 답했다(r58 — deleted · suspended · deactivated …). 대상 목록이 표시하고 한동안 건너뛴다.
+    //   네트워크 · 로그인 · 서버 오류로 못 찾은 것에는 부르지 않는다. 内閣会 판이면 그 감시 항목에도 적는다.
+    void noteTrackGone(const QString &reason);
+    // 대상 계정에 닿았다(찾았다 · 받았다) — '없는 계정' 표시는 이것이 있는 판에서만 걷는다(검토 r58: 멈춤 · 프록시 없음 등
+    //   대상을 보지도 못한 판이 표시를 지우지 않게).
+    void noteTrackReached();
 private:
-    struct TrackMeta { int errors = 0; int fatal = 0; int fresh = 0; bool freshKnown = false; qint64 newest = 0; int early = 0; };
+    struct TrackMeta { int errors = 0; int fatal = 0; int fresh = 0; bool freshKnown = false; qint64 newest = 0; int early = 0; QString gone; bool reached = false; };
     QHash<QString, TrackMeta> m_trackMeta;      // 트랙 키("twitter#3") → 이번 판 결과
     QMutex m_trackMetaMutex;
 private:

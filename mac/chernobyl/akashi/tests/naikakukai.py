@@ -137,12 +137,47 @@ def main() -> int:
         p.eval("stopNaikakukai()")
         time.sleep(3)
 
+        cfg3 = json.loads((data / "hanishiki_config.json").read_text(encoding="utf-8")) if (data / "hanishiki_config.json").exists() else {}
+        ws3 = cfg3.get("naikakukaiWatches") or []
+        check("설정 파일에 대상의 옵션이 남았다", bool(ws3) and (ws3[0].get("options") or {}).get("type") == "tweets", ws3[:1])
+
+        # 4판 — 없는 대상(r58 · 사용자 2026-12-05: 지워진 계정에 판마다 요청을 넣지 않게). 지워진 계정(빈 data)은 한 번 더 물어 확인한 뒤
+        #   '없는 계정' 으로 감시 항목에 적고, 정지된 계정(UserUnavailable)은 빈 사용자 ID 로 검색 · 타임라인을 묻지 않는다.
+        p.eval("""(function(){ naikakukaiWatches = []; renderNaikakukaiList();
+                  document.getElementById('naikakukai-platform').value = 'twitter';
+                  document.getElementById('naikakukai-target').value = 'gone_deleted_x'; addNaikakukaiWatch();
+                  document.getElementById('naikakukai-target').value = 'gone_susp_y'; addNaikakukaiWatch(); return true; })()""")
+        time.sleep(1)
+        w.clear_requests()
+        p.eval("document.getElementById('naikakukai-log').innerText=''; startNaikakukai()")
+        t0 = time.time()
+        marks = {}
+        while time.time() - t0 < 300 and len(marks) < 2:
+            ws4 = p.eval("JSON.stringify(naikakukaiWatches.map(w => [w.target, (w.gone || {}).reason || '']))", retry=True) or "[]"
+            for tg, rs in json.loads(ws4):
+                if rs:
+                    marks[tg] = rs
+            time.sleep(1)
+        p.eval("stopNaikakukai()")
+        time.sleep(3)
+        reqs4 = w.requests()
+        lookups = [r for r in reqs4 if r.get("action") == "user_by_screen_name"]
+        other = [r for r in reqs4 if r.get("action") in ("search", "user_tweets", "likes", "media")]
+        check("4판: 지워진 계정 · 정지된 계정이 감시 항목에 '없는 계정' 으로 적힌다", marks == {"gone_deleted_x": "deleted", "gone_susp_y": "suspended"}, marks)
+        check("4판: 지워진 계정은 한 번 더 물어 확인하고(2번) · 정지는 한 번 · 검색 · 타임라인은 묻지 않는다",
+              sum(1 for r in lookups if r.get("screen_name") == "gone_deleted_x") == 2
+              and sum(1 for r in lookups if r.get("screen_name") == "gone_susp_y") == 1 and not other,
+              [(r.get("action"), r.get("screen_name")) for r in reqs4][:12])
+        txt = p.eval("(document.getElementById('naikakukai-log')||{}).innerText||''", retry=True) or ""
+        check("4판: 내각회 기록에 '다시 확인할 때까지 건너뜁니다' 가 남는다", "다시 확인할 때까지 건너뜁니다" in txt, txt[-300:])
+
     cfgp = data / "hanishiki_config.json"
     cfg = json.loads(cfgp.read_text(encoding="utf-8")) if cfgp.exists() else {}
     check("설정 파일에 내각회 옵션이 남았다", (cfg.get("naikakukaiOptions") or {}).get("twitter", {}).get("type") == "likes",
           cfg.get("naikakukaiOptions"))
     ws = cfg.get("naikakukaiWatches") or []
-    check("설정 파일에 대상의 옵션이 남았다", bool(ws) and (ws[0].get("options") or {}).get("type") == "tweets", ws[:1])
+    check("설정 파일에 없는 계정 표시가 남았다(4판)", sorted((x.get("gone") or {}).get("reason", "") for x in ws) == ["deleted", "suspended"],
+          [(x.get("target"), x.get("gone")) for x in ws])
 
     C.keep_log("naikakukai_app.log")
     C.iso_stop()

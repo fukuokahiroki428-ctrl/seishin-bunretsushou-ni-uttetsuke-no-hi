@@ -289,6 +289,7 @@ QJsonObject Config::toJson() const
     root["backupEnabled"] = m_backupEnabled;
     if (!m_backupPath.isEmpty()) root["backupPath"] = m_backupPath;
     root["ytDlpAutoUpdate"] = m_ytDlpAutoUpdate;
+    root["captureChromeMinimize"] = m_captureChromeMinimize;
     root["firstRunCompleted"] = m_firstRunCompleted;
     root["nasAutoReconnect"] = m_nasAutoReconnect;
     root["naikakukaiResume"] = m_naikakukaiResume;
@@ -348,6 +349,7 @@ void Config::fromJson(const QJsonObject &obj)
     if (obj.contains("backupEnabled"))  m_backupEnabled = obj["backupEnabled"].toBool();
     if (obj.contains("backupPath"))     m_backupPath = obj["backupPath"].toString();
     if (obj.contains("ytDlpAutoUpdate")) m_ytDlpAutoUpdate = obj["ytDlpAutoUpdate"].toBool();
+    if (obj.contains("captureChromeMinimize")) m_captureChromeMinimize = obj["captureChromeMinimize"].toBool(true);
     if (obj.contains("firstRunCompleted")) m_firstRunCompleted = obj["firstRunCompleted"].toBool();
     if (obj.contains("nasAutoReconnect")) m_nasAutoReconnect = obj["nasAutoReconnect"].toBool();
     if (obj.contains("naikakukaiResume")) m_naikakukaiResume = obj["naikakukaiResume"].toBool();

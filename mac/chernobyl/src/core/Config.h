@@ -122,6 +122,9 @@ public:
     // ★ yt-dlp 자동 업데이트 — 보안 위험 (GitHub 변조 가능성) — 기본 OFF
     bool ytDlpAutoUpdate() const { return m_ytDlpAutoUpdate; }
     void setYtDlpAutoUpdate(bool b) { m_ytDlpAutoUpdate = b; }
+    // 캡처용 Chrome 창을 띄우자마자 최소화할지(사용자 2026-12-05 — 고를 수 있게). 기본 켬(예전 동작).
+    bool captureChromeMinimize() const { return m_captureChromeMinimize; }
+    void setCaptureChromeMinimize(bool b) { m_captureChromeMinimize = b; }
 
     // ★ 첫 실행 setup wizard 완료 여부
     bool firstRunCompleted() const { return m_firstRunCompleted; }
@@ -211,6 +214,7 @@ private:
     QString m_storageRoot;  // /Volumes/X (mode != local 일 때)
     bool m_backupEnabled = false;
     QString m_backupPath;   // NAS 마운트 경로 (예: /Volumes/공유폴더/백업)
+    bool m_captureChromeMinimize = true;   // 캡처용 Chrome 창을 최소화로 둔다(끄면 창이 보이는 채로 — 포커스는 빼앗지 않는다)
     bool m_ytDlpAutoUpdate = true;   // ★ 기본 ON — 장기지원: YouTube/Twitter 포맷 변경 시 yt-dlp 자동 갱신.
                                      //   yt-dlp SHA256 검증 + sanity(--version) + 실패 시 번들 복원 안전망 있음.
                                      //   최대 보안을 원하면 설정에서 OFF (그럼 포맷 변경 시 새 빌드 필요).

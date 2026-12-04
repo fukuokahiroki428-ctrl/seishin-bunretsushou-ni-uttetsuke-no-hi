@@ -667,6 +667,18 @@ static QString naikakukaiWatchKey(const QJsonObject &w)
 
 // 같은 플랫폼에서 다음 감시를 띄우기까지의 최소 간격 — 대상이 수백 개여도 한 계정에 요청을 몰아치지 않게.
 //   트위터는 계정 정지 위험이 가장 커서 넉넉히 둔다.
+// ★ 없는 계정(r58 — 지워짐 · 정지 등)으로 표시된 감시 대상을 다시 확인할 때 — 7일 · 30일 · 90일로 늘린다(대상 목록과 같다).
+//   표시가 없거나 때가 지났으면 0(지금 봐도 된다).
+static qint64 naikakukaiGoneDueMs(const QJsonObject &w, qint64 now)
+{
+    const QJsonObject g = w.value(QStringLiteral("gone")).toObject();
+    if (g.isEmpty()) return 0;
+    const int checks = qMax(1, g.value(QStringLiteral("checks")).toInt(1));
+    const qint64 days = checks <= 1 ? 7 : (checks == 2 ? 30 : 90);
+    const qint64 due = qint64(g.value(QStringLiteral("at")).toDouble()) + days * 86400000LL;
+    return due > now ? due - now : 0;
+}
+
 static qint64 naikakukaiMinGapMs(const QString &platform)
 {
     if (platform == QLatin1String("twitter"))  return 90 * 1000;
@@ -3566,6 +3578,7 @@ void HanishikiBackend::naikakukaiTick()
             if (platformRunning(p) || (busy && !busy->isFinished())
                 || (p == QLatin1String("niconico") && (ytWorkerBusy(p) || ytBatchAlive(p)))) m_naikakukaiPlatformLast[p] = now;
         }
+        if (naikakukaiGoneDueMs(w, now) > 0) continue;   // 없는 계정 — 다시 확인할 때까지 건너뛴다(r58)
         const qint64 last = m_naikakukaiLastPoll.value(naikakukaiWatchKey(w), 0);
         if (last > 0 && now - last < intervalMs) {
             const qint64 d = last + intervalMs - now;   // 이 대상이 때가 되기까지
@@ -3840,6 +3853,38 @@ void HanishikiBackend::naikakukaiPoll(const QJsonObject &watch)
         //     세지 않는 길(진짜 Chrome · 웹 방식 · 목록 종류)은 모른다고 말한다.
         TrackMeta tm;
         { QMutexLocker lk(&m_trackMetaMutex); tm = m_trackMeta.take(p); }
+        // ★ 없는 계정(r58) — 감시 항목에 표시하고 한동안 건너뛴다. 다시 확인해 받아지면 표시를 걷는다. 화면(naikakukaiWatches)이
+        //   목록의 주인이라 화면에도 알린다 — 화면이 저장할 때 표시가 같이 남는다.
+        {
+            const QString gone = tm.gone;
+            // 표시를 걷는 것은 대상에 실제로 닿은 판만(검토 r58 — 멈춘 판 · 대상을 보지 못한 판은 아니다). 작은 오류(미디어 하나)는 상관없다.
+            const bool okRun = gone.isEmpty() && tm.reached && tm.fatal == 0;
+            QMetaObject::invokeMethod(this, [this, p, target, gone, okRun]() {
+                const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+                for (int i = 0; i < m_naikakukaiWatches.size(); ++i) {
+                    QJsonObject w = m_naikakukaiWatches.at(i).toObject();
+                    if (w["platform"].toString() != p || w["target"].toString() != target) continue;
+                    const QJsonObject old = w.value("gone").toObject();
+                    if (!gone.isEmpty()) {
+                        QJsonObject g{{"reason", gone}, {"at", double(nowMs)},
+                                      {"since", old.isEmpty() ? double(nowMs) : old.value("since").toDouble()},
+                                      {"checks", old.value("checks").toInt(0) + 1}};
+                        w["gone"] = g;
+                    } else if (okRun && !old.isEmpty()) {
+                        w.remove("gone");
+                    } else break;
+                    m_naikakukaiWatches[i] = w;
+                    runJsAll(QStringLiteral("window._nkGone && _nkGone(%1, %2, %3)")
+                                 .arg(Common::jsStringLiteral(p), Common::jsStringLiteral(target),
+                                      w.contains("gone") ? QString::fromUtf8(QJsonDocument(w["gone"].toObject()).toJson(QJsonDocument::Compact))
+                                                         : QStringLiteral("null")));
+                    if (!gone.isEmpty())
+                        log(QString("内閣会 — %1 / %2 은(는) 없는 계정(%3)이라 다시 확인할 때까지 건너뜁니다").arg(p, target, gone),
+                            "warning", "naikakukai");
+                    break;
+                }
+            }, Qt::QueuedConnection);
+        }
         QString newNewest;
         if (p == "twitter" && m_twitterCollector) {
             newNewest = m_twitterCollector->newestTweetId();
@@ -4058,6 +4103,22 @@ void HanishikiBackend::noteTrackEarlyStop(int knownStreak)
     if (tk.isEmpty()) return;
     QMutexLocker lk(&m_trackMetaMutex);
     m_trackMeta[tk].early = qMax(1, knownStreak);
+}
+
+void HanishikiBackend::noteTrackGone(const QString &reason)
+{
+    const QString tk = currentThreadTrackKey();
+    if (tk.isEmpty() || reason.isEmpty()) return;
+    QMutexLocker lk(&m_trackMetaMutex);
+    m_trackMeta[tk].gone = reason;
+}
+
+void HanishikiBackend::noteTrackReached()
+{
+    const QString tk = currentThreadTrackKey();
+    if (tk.isEmpty()) return;
+    QMutexLocker lk(&m_trackMetaMutex);
+    m_trackMeta[tk].reached = true;
 }
 
 void HanishikiBackend::noteCollectionFatal()
@@ -6193,6 +6254,8 @@ void HanishikiBackend::startCollection(const QString &configJson)
                 QJsonObject o{{"errors", tm.errors}, {"newest", double(tm.newest)}, {"early", tm.early}, {"stopped", wasStopped},
                               {"target", tgtLabel}};
                 if (tm.freshKnown) o["fresh"] = tm.fresh;
+                if (!tm.gone.isEmpty()) o["gone"] = tm.gone;   // 없는 계정(r58) — 화면이 표시하고 한동안 건너뛴다
+                if (tm.reached) o["reached"] = true;           // 대상에 닿았다 — 화면이 '없는 계정' 표시를 걷는다
                 runJsAll(QStringLiteral("window._tlTrackEnd && _tlTrackEnd(%1, %2)")
                              .arg(Common::jsStringLiteral(statsKey), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))));
             }
@@ -9443,7 +9506,9 @@ bool HanishikiBackend::captureRealPageCDPLoginAware(const QString &url,
                     //   로그인이 끝나 내리면 다시 끈다 — 다음 캡쳐의 navigate 부터 적용된다.
                     c->setBypassCsp(!show);
                     if (show) c->reloadPage();
-                    c->setWindowMinimized(!show);
+                    // 로그인이 끝나 내릴 때 — '자동 최소화' 를 끈 사용자는 창을 그대로 둔다(r58)
+                    if (show || !m_config || m_config->captureChromeMinimize())
+                        c->setWindowMinimized(!show);
                 }
             }, Qt::QueuedConnection);
         };
@@ -21471,6 +21536,22 @@ void HanishikiBackend::runTumblrCollection(const QJsonObject &config)
     // Get blog info
     QString infoUrl = QString("https://api.tumblr.com/v2/blog/%1/info?api_key=%2").arg(blogId, apiKey);
     HttpResponse infoResp = http.get(infoUrl);
+    if (infoResp.statusCode == 404) {
+        // ★ 없는 블로그(r58) — 오류가 아니라 '없음'. 대상 목록이 표시하고 다음 판부터 한동안 건너뛴다.
+        //   ★ 텀블러는 '대시보드에서만 보기' 블로그(로그인해야 보임 · 코드 4012)에도 404 를 준다 — 그것은 '없음' 이 아니다(검토 r58).
+        //     이름에 점이 든 것(따로 주소를 쓴 블로그를 잘못 읽은 것)도 확실하지 않아 예전처럼 오류로 둔다.
+        const QString bodyTxt = QString::fromUtf8(infoResp.data);
+        const bool dashOnly = bodyTxt.contains(QLatin1String("4012")) || bodyTxt.contains(QLatin1String("dashboard"), Qt::CaseInsensitive);
+        if (!dashOnly && !blogName.contains(QLatin1Char('.'))) {
+            noteTrackGone(QStringLiteral("deleted"));
+            log(QString("%1 — 없는 블로그(지워졌거나 이름이 바뀜) · 다음 판부터 한동안 건너뜁니다(대상 목록에 표시)").arg(blogName), "warning", "tumblr");
+            return;
+        }
+        if (dashOnly) {
+            log(QString("%1 — 텀블러 대시보드에서만 볼 수 있는 블로그라 API 키로는 받을 수 없습니다(로그인이 필요)").arg(blogName), "error", "tumblr");
+            return;
+        }
+    }
     if (!infoResp.isOk()) {
         log(QString("블로그 정보 가져오기 실패 (HTTP %1)").arg(infoResp.statusCode), "error", "tumblr");
         if (infoResp.statusCode == 401) log("API Key가 잘못되었습니다.", "error", "tumblr");
@@ -21479,6 +21560,7 @@ void HanishikiBackend::runTumblrCollection(const QJsonObject &config)
     }
 
     QJsonObject blogInfo = infoResp.json()["response"].toObject()["blog"].toObject();
+    if (!blogInfo.isEmpty()) noteTrackReached();   // 대상에 닿았다(r58) — '없는 계정' 표시를 걷어도 된다
     QString blogTitle = blogInfo["title"].toString();
     int totalPosts = blogInfo["total_posts"].toInt();
 
