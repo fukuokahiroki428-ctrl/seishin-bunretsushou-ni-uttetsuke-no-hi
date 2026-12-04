@@ -105,19 +105,38 @@ elif [ "$SIGN_ID" != "-" ] && [ "${STRICT_SIGN:-0}" = "1" ] && [ "${NO_TIMESTAMP
     #   시각으로 따진다. Apple 의 도장 서버는 Apple Development 인증서도 받는다(2026-12-04 실측). 네트워크가 필요하다 —
     #   먼저 작은 파일로 한 번 해 보고, 안 되면 배포본을 도장 없이 내지 않도록 멈춘다(일부러 없이 하려면 NO_TIMESTAMP=1).
     #   앱의 자동 복구 · 개발자인증 파일(STRICT_SIGN 없음)은 예전처럼 도장 없이 한다(오프라인 · 느린 맥에서도 되게).
+    #   ★ 먼저 도장 없이 서명해 본다 — 열쇠고리가 잠겼거나(SSH · 화면 없는 빌드) 인증서 · 키 접근이 막힌 것을 '도장 서버' 탓으로
+    #     돌리면 엉뚱하게 네트워크를 보게 된다(검토 r58). 서명이 되는데 도장만 안 되면 서버 쪽이다 — 세 번까지 다시 해 본다.
     _TD="$(mktemp -d -t hanishiki_tsprobe 2>/dev/null || true)"
-    if [ -n "$_TD" ] && cp /usr/bin/true "$_TD/p" 2>/dev/null \
-       && codesign --force --timestamp -s "$SIGN_ID" "$_TD/p" >/dev/null 2>&1 \
-       && codesign -dvv "$_TD/p" 2>&1 | grep -q '^Timestamp='; then
+    if [ -z "$_TD" ] || ! cp /usr/bin/true "$_TD/p" 2>/dev/null; then
+        [ -n "$_TD" ] && rm -rf "$_TD"
+        echo "[codesign] ❌ 임시 폴더를 만들지 못했습니다(시간 도장 확인용) — 중단."
+        exit 1
+    fi
+    if ! _out="$(codesign --force -s "$SIGN_ID" "$_TD/p" 2>&1)"; then
+        rm -rf "$_TD"
+        echo "[codesign] ❌ 이 인증서로 서명하지 못했습니다(시간 도장과 무관): $(printf '%s' "$_out" | tail -1)"
+        echo "[codesign]    열쇠고리가 잠겼거나(SSH · 화면 없는 빌드) 키 접근이 막혔을 수 있습니다 — 화면 앞에서 다시 하십시오."
+        exit 1
+    fi
+    _ts_ok=0
+    for _try in 1 2 3; do
+        if _out="$(codesign --force --timestamp -s "$SIGN_ID" "$_TD/p" 2>&1)" \
+           && codesign -dvv "$_TD/p" 2>&1 | grep -q '^Timestamp='; then
+            _ts_ok=1; break
+        fi
+        sleep 3
+    done
+    rm -rf "$_TD"
+    if [ "$_ts_ok" = "1" ]; then
         RUNTIME_FLAGS=(--timestamp)
         echo "[codesign] 시간 도장(secure timestamp)을 받습니다 — 인증서가 만료돼도 서명이 유효하게 남습니다"
     else
-        [ -n "$_TD" ] && rm -rf "$_TD"
-        echo "[codesign] ❌ 시간 도장 서버(timestamp.apple.com)에 닿지 못했습니다 — 배포본을 도장 없이 내지 않습니다."
-        echo "[codesign]    네트워크를 확인한 뒤 다시 하거나, 도장 없이 하려면 NO_TIMESTAMP=1."
+        echo "[codesign] ❌ 시간 도장 서버(timestamp.apple.com)에서 도장을 받지 못했습니다(세 번): $(printf '%s' "$_out" | tail -1)"
+        echo "[codesign]    배포본을 도장 없이 내지 않습니다. 네트워크를 확인한 뒤 이 서명만 다시 하면 됩니다(빌드는 다시 안 해도 됨):"
+        echo "[codesign]      STRICT_SIGN=1 bash codesign_app.sh <앱>      (도장 없이 하려면 NO_TIMESTAMP=1)"
         exit 1
     fi
-    rm -rf "$_TD"
 fi
 
 # 실행 코드/번들용(하드닝 런타임 포함). nested 라이브러리에도 적용해도 무해.
@@ -235,7 +254,8 @@ if [ -s "$SIGN_FAIL_LOG" ]; then
         echo "[codesign]      $why"
     done
     [ "$nfail" -gt 5 ] && echo "[codesign]    … 외 $((nfail - 5)) 건"
-    # ★ 빌드(STRICT_SIGN=1 — build.sh · build-x86_64.sh · CMake)에서는 멈춘다. 서명 안 된 채 남은 것은 마지막 --deep 검증이
+    # ★ 빌드(STRICT_SIGN=1 — build.sh · build-x86_64.sh 의 마지막 서명)에서는 멈춘다. CMake 의 POST_BUILD 서명과
+    #   verify_or_resign.sh 는 일부러 엄격하지 않다 — 빌드할 때마다 네트워크(시간 도장)를 쓰지 않게, build.sh 가 뒤에서 다시 엄격하게 한다. 서명 안 된 채 남은 것은 마지막 --deep 검증이
     #   못 잡을 수 있고(Resources 안 번들은 자료로 봉인된다), 애플 실리콘에서는 서명 없는 실행 파일이 아예 돌지 않는다.
     #   앱의 자동 복구 · 개발자인증 파일은 예전처럼 경고만 한다(사용자 맥에서 복구 자체를 막지 않게).
     if [ "${STRICT_SIGN:-0}" = "1" ]; then

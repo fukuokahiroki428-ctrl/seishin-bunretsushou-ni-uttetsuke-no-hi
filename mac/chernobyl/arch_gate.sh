@@ -37,6 +37,9 @@ if [ -z "$APP" ] || [ ! -d "$APP/Contents" ]; then
     exit 2
 fi
 APP="${APP%/}"
+# ★ 절대 경로로 — build-x86_64.sh 는 'build-x86_64/Hanishiki.app' 처럼 상대 경로로 넘긴다. 그러면 아래 otool_path 의 임시 링크
+#   (괄호로 끝나는 파일용)가 임시 폴더 기준으로 풀려 허공을 가리켜, 고친 검사가 실제 빌드에서는 그대로 건너뛰어졌다(검토 r58).
+APP="$(cd "$APP" && pwd -P)" || { echo "사용법: $0 <bundle.app> — 폴더로 들어가지 못했습니다"; exit 2; }
 
 # a > b 인가(판 번호를 점으로 끊어 수로 견준다 — 13.0 = 13 · 10.15 < 13.0)
 ver_gt() {
@@ -106,7 +109,9 @@ trap 'rm -rf "$OTMP"' EXIT
 OTN=0
 otool_path() {
     case "$1" in
-        *")") OTN=$((OTN + 1)); ln -sf "$1" "$OTMP/m$OTN"; printf '%s' "$OTMP/m$OTN" ;;
+        *")") OTN=$((OTN + 1))
+              case "$1" in /*) ln -sf "$1" "$OTMP/m$OTN" ;; *) ln -sf "$PWD/$1" "$OTMP/m$OTN" ;; esac
+              printf '%s' "$OTMP/m$OTN" ;;
         *)    printf '%s' "$1" ;;
     esac
 }

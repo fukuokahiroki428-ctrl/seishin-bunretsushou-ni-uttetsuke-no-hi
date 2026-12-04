@@ -152,10 +152,22 @@ def restore_behaviour() -> None:
             (d / "hanishiki_config.json").write_text("{}")
             (t / "vols").mkdir(exist_ok=True)
 
-        def run() -> str:
-            r = subprocess.run(["/bin/bash", str(t / "r.sh")], input="2\n1\ny\n", capture_output=True, text=True,
-                               env=dict(os.environ, HOME=str(home)), timeout=60)
+        # ★ pgrep 은 기계 전체를 본다 — 사용자의 앱이나 격리 사본(실행 파일 이름이 같다)이 떠 있으면 '앱이 실행 중' 으로 멈춰
+        #   시험이 엉뚱하게 실패했다(검토 r58). 가짜 pgrep 을 PATH 맨 앞에 둔다(1 = 안 떠 있음 · 0 = 떠 있음).
+        stub = t / "stub"
+        stub.mkdir()
+
+        def pgrep(running: bool) -> None:
+            (stub / "pgrep").write_text("#!/bin/sh\nexit %d\n" % (0 if running else 1))
+            (stub / "pgrep").chmod(0o755)
+
+        def run(answers: str = "2\n1\ny\n") -> str:
+            r = subprocess.run(["/bin/bash", str(t / "r.sh")], input=answers, capture_output=True, text=True,
+                               env=dict(os.environ, HOME=str(home), PATH="%s:%s" % (stub, os.environ.get("PATH", ""))),
+                               timeout=60)
             return r.stdout + r.stderr
+
+        pgrep(False)
 
         setup()
         out = run()
@@ -174,6 +186,33 @@ def restore_behaviour() -> None:
         check((sup / "Hanishiki" / "software_render").exists() and not (sup / "Hanishiki" / "old.txt").exists()
               and any(p.name.startswith("Hanishiki_교체전_") for p in (home / ".Trash").iterdir()),
               "복원: 지금 것은 휴지통으로 · software_render 는 이 맥의 것을 남긴다")
+        setup()
+        (home / "Desktop" / "ハンイシキ_백업_1" / "데이터" / "software_render").write_text("")
+        run()
+        check((sup / "Hanishiki" / "hanishiki_config.json").exists() and not (sup / "Hanishiki" / "software_render").exists(),
+              "복원: 백업에 딸려 온 software_render 는 그것이 없던 맥에 켜지 않는다")
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "keep.txt").write_text("x")
+        pgrep(True)
+        out = run()
+        pgrep(False)
+        check("앱이 실행 중입니다" in out and (sup / "Hanishiki" / "keep.txt").exists()
+              and not (sup / "Hanishiki" / "hanishiki_config.json").exists(),
+              "복원: 앱이 켜져 있으면 아무것도 바꾸지 않고 멈춘다")
+        setup()
+        out = run("0\n")
+        check("대상 폴더: %s" % (sup / "Hanishiki") in out, "머리의 '대상 폴더' 는 둘 다 없으면 새 위치(복원할 자리와 같다)")
+        # 백업 쪽 — 백업 옆에 적는 '되돌리는 법' 이 고친 복원과 같은 꼴인가(폴더 안의 것 · 받는 맥의 홈)
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "hanishiki_config.json").write_text("{}")
+        run("1\n1\nn\n")
+        guides = list((home / "Desktop").glob("ハンイシキ_백업_2*/읽어주십시오_복원안내.txt"))
+        g = guides[0].read_text(encoding="utf-8") if guides else ""
+        check('mkdir -p "$HOME/Library/Application Support/Hanishiki" && cp -Rp "' in g
+              and '/데이터/." "$HOME/Library/Application Support/Hanishiki/"' in g,
+              "백업: 복원 안내의 명령이 폴더 안의 것을 받는 맥의 홈으로 옮긴다 (%d)" % len(guides))
 
 
 def relocate_behaviour() -> None:
@@ -234,6 +273,11 @@ def gate_paren_behaviour() -> None:
         out = r.stdout + r.stderr
         check(r.returncode != 0 and "Helper (GPU): 빌드 맥의 경로를 가리킴" in out and "빌드 맥 경로 1개" in out,
               "arch_gate: 괄호로 끝나는 파일도 빌드 맥 경로를 잡는다 (%d)" % r.returncode)
+        # ★ build-x86_64.sh 처럼 상대 경로로 넘겨도 — 예전엔 임시 링크가 허공을 가리켜 그대로 건너뛰었다(검토 r58)
+        r = subprocess.run(["/bin/bash", str(CHERNOBYL / "arch_gate.sh"), "G.app", "x86_64", "99.0"],
+                           capture_output=True, text=True, timeout=120, cwd=str(t))
+        out = r.stdout + r.stderr
+        check(r.returncode != 0 and "빌드 맥 경로 1개" in out, "arch_gate: 상대 경로로 넘겨도 잡는다 (%d)" % r.returncode)
 
 
 def nested_sign_behaviour() -> None:
@@ -286,6 +330,12 @@ def nested_sign_behaviour() -> None:
         hv = subprocess.run(["codesign", "--verify", "--strict", str(h)], capture_output=True, timeout=60)
         check(hv.returncode != 0, "codesign_app: 깨진 안쪽 Helper 는 따로 검증하면 잡힌다(메인 --deep %s)"
               % ("통과 — 그래서 따로 본다" if deep.returncode == 0 else "실패"))
+        # 없는 인증서로 STRICT — 시간 도장 서버 탓이 아니라 서명 · 인증서 문제라고 말하고 멈춘다(검토 r58)
+        r = subprocess.run(["/bin/bash", str(CHERNOBYL / "codesign_app.sh"), str(app)], capture_output=True, text=True,
+                           env=dict(os.environ, SIGN_ID="0" * 40, STRICT_SIGN="1"), timeout=120)
+        out = r.stdout + r.stderr
+        check(r.returncode == 1 and "이 인증서로 서명하지 못했습니다" in out and "시간 도장 서버" not in out,
+              "codesign_app: 인증서 문제를 시간 도장 서버 탓으로 돌리지 않는다 (%d)" % r.returncode)
 
 
 def macho_arch_behaviour() -> None:

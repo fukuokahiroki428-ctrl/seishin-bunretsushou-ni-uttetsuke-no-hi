@@ -27,8 +27,10 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 #   앱이 기동할 때 옛 위치를 새 위치로 옮기지만, 아직 한 번도 안 띄웠으면
 #   옛 위치에 그대로 있다. 둘 다 본다 — 새 것을 먼저.
 data_dir_for() {   # $1 = 앱 이름(ASCII)
+    # ★ 옛 위치만 있을 때만 옛 위치를 쓴다. 둘 다 없으면(앱을 한 번도 켜지 않은 맥) 새 위치 — 예전엔 그때도 옛 위치를 내놓아
+    #   머리의 '대상 폴더' 는 Miyo/… 인데 복원은 다른 곳에 들어가거나 부모 폴더가 없어 실패했다(검토 r58).
     local sup="$HOME/Library/Application Support"
-    if [ -d "$sup/$1" ]; then echo "$sup/$1"; else echo "$sup/Miyo/$1"; fi
+    if [ ! -d "$sup/$1" ] && [ -d "$sup/Miyo/$1" ]; then echo "$sup/Miyo/$1"; else echo "$sup/$1"; fi
 }
 BASE="$HOME/Library/Application Support"
 
@@ -171,9 +173,10 @@ do_backup() {
 되돌리는 법
 ────────────────────────────────────────────────────────
 이 폴더의 "데이터 백업·복원.command" 를 두 번 눌러 2) 복원 을 고르시거나,
-터미널에서 아래 한 줄을 실행하십시오.
+앱을 ⌘Q 로 끈 뒤 터미널에서 아래 한 줄을 실행하십시오(폴더 '안의 것' 을 옮깁니다 —
+"…/데이터/." 의 끝 점까지 그대로).
 
-  cp -Rp "$DEST/데이터" "$DIR"
+  mkdir -p "\$HOME/Library/Application Support/$DATA_NAME" && cp -Rp "$DEST/데이터/." "\$HOME/Library/Application Support/$DATA_NAME/"
 
 ※ 폴더 이름이 반드시 $DATA_NAME (로마자) 여야 합니다.
    앱이 그 이름으로 찾습니다. 카타카나로 두면 못 찾습니다.
@@ -236,11 +239,20 @@ do_restore() {
         echo "  ✘ 앱이 실행 중입니다. 앱을 ⌘Q 로 완전히 끈 뒤 다시 해 주십시오."
         return 1
     fi
-    # ★ 한 번도 앱을 켜지 않은 맥(새로 산 맥 · 인텔판을 처음 깐 맥)에는 새 위치도 옛 위치(Miyo/)도 없다. data_dir_for 는 그때
-    #   옛 위치를 내놓는데 그 부모(Miyo/)가 없어 cp 가 '복원에 실패했습니다' 로 끝났다(검토 r58). 둘 다 없으면 새 위치로 넣는다.
-    [ -d "$DIR" ] || DIR="$BASE/$DATA_NAME"
+    # ★ 한 번도 앱을 켜지 않은 맥(새로 산 맥 · 인텔판을 처음 깐 맥)이면 data_dir_for 가 새 위치를 내놓는다(위 설명).
+    # ★ 공간을 먼저 본다 — 지금 것을 휴지통으로 옮겨도 공간은 생기지 않는다. 128GB 맥에 AI 모델(수 GB)까지 든 백업을 넣다가
+    #   중간에 차면 반쯤 복사된 폴더가 남았다(검토 r58).
+    local NEED_MB FREE_MB
+    NEED_MB="$(du -sm "$SRC/데이터" 2>/dev/null | cut -f1)"
+    FREE_MB="$(df -m "$BASE" 2>/dev/null | tail -1 | awk '{print $4}')"
+    if [ -n "$NEED_MB" ] && [ -n "$FREE_MB" ] && [ "$FREE_MB" -lt "$((NEED_MB + 1024))" ]; then
+        echo ""
+        echo "  ✘ 공간이 모자랍니다 — 백업 $((NEED_MB/1024))GB(+여유 1GB), 이 맥의 여유 $((FREE_MB/1024))GB. 아무것도 바꾸지 않았습니다."
+        echo "    AI 모델이 크면 백업의 데이터/llm 을 빼고 복원한 뒤 'AI 설치' 로 다시 받으셔도 됩니다."
+        return 1
+    fi
     # ★ 인텔판의 software_render(본 창을 GPU 없이 그리기) 표시 파일은 이 맥의 사정이다 — 복원으로 지우지 않는다.
-    local keep_sr=0
+    local keep_sr=0 TRASHED=""
     [ -f "$DIR/software_render" ] && keep_sr=1
     if [ -d "$DIR" ] && [ -n "$(/bin/ls -A "$DIR" 2>/dev/null)" ]; then
         echo ""
@@ -250,7 +262,8 @@ do_restore() {
         case "$(printf '%s' "$yn" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
             y|yes)
                 # ★ 옮기지 못했는데 그대로 복사하면 지금 것과 백업이 뒤섞인다 — 멈춘다.
-                if mv "$DIR" "$HOME/.Trash/${DATA_NAME}_교체전_$(date +%Y%m%d_%H%M%S)" 2>/dev/null; then
+                TRASHED="$HOME/.Trash/${DATA_NAME}_교체전_$(date +%Y%m%d_%H%M%S)"
+                if mv "$DIR" "$TRASHED" 2>/dev/null; then
                     echo "     ✔ 기존 것을 휴지통으로 옮겼습니다."
                 else
                     echo "     ✘ 기존 것을 휴지통으로 옮기지 못했습니다 — 앱을 끈 뒤 다시 해 주십시오(아무것도 바꾸지 않았습니다)."
@@ -266,12 +279,14 @@ do_restore() {
     #   생겨 앱이 아무것도 못 찾는데도 '복원 완료' 라 했다(검토 r58).
     mkdir -p "$DIR"
     if cp -Rp "$SRC/데이터/." "$DIR/"; then
-        [ "$keep_sr" = "1" ] && touch "$DIR/software_render"
+        # software_render 는 '이 맥' 의 사정이다 — 있던 맥이면 남기고, 없던 맥이면 백업에 딸려 온 것을 걷는다.
+        if [ "$keep_sr" = "1" ]; then touch "$DIR/software_render"; else rm -f "$DIR/software_render"; fi
         echo "  ✔ 복원 완료 — $DIR"
         echo "    항목 $(find "$DIR" | wc -l | tr -d ' ')개"
         [ "$keep_sr" = "1" ] && echo "    (software_render 표시 파일은 이 맥의 것을 그대로 두었습니다)"
         # ★ 인텔 맥에 애플 실리콘 맥의 자료를 옮기면 AI 엔진(llm/llama-server)이 arm64 라 띄울 수 없다 — 할 일을 말한다.
-        if [ "$(uname -m)" = "x86_64" ] && [ -f "$DIR/llm/llama-server" ] \
+        # ★ uname -m 이 아니라 하드웨어로 — Rosetta 로 연 터미널에서는 애플 실리콘 맥도 x86_64 라 답한다('AI 설치' 의 srv_ok 와 같다).
+        if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ] && [ -f "$DIR/llm/llama-server" ] \
            && ! /usr/bin/file -b "$DIR/llm/llama-server" 2>/dev/null | grep -q "x86_64"; then
             echo ""
             echo "  ⚠ 옮겨 온 AI 엔진은 애플 실리콘 맥용입니다. 이 DMG 의 'AI 설치.command' 를 한 번 더 실행하면"
@@ -279,6 +294,15 @@ do_restore() {
         fi
     else
         echo "  ✘ 복원에 실패했습니다."
+        # ★ 반쯤 복사된 것을 앱이 읽지 않게 휴지통으로 비키고, 휴지통으로 옮겼던 지금 것을 제자리로 되돌린다.
+        if [ -n "$TRASHED" ] && [ -d "$TRASHED" ]; then
+            mv "$DIR" "$HOME/.Trash/${DATA_NAME}_복원실패_$(date +%Y%m%d_%H%M%S)" 2>/dev/null
+            if mv "$TRASHED" "$DIR" 2>/dev/null; then
+                echo "    원래 자료를 제자리로 되돌렸습니다(반쯤 복사된 것은 휴지통에 있습니다)."
+            else
+                echo "    원래 자료는 휴지통에 있습니다: $TRASHED — 그 폴더를 $DIR 로 되돌려 놓으십시오."
+            fi
+        fi
         return 1
     fi
     return 0
