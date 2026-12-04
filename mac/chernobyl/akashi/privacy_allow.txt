@@ -24,3 +24,6 @@ mac/chernobyl/akashi/tests/fixtures/xweb/ondemand.s.6f9eb54770ab2d0ba.js:비밀 
 mac/chernobyl/akashi/tests/fixtures/xweb/xweb_home_loggedout.html:비밀 같은 긴 글
 mac/chernobyl/akashi/tests/fixtures/xweb/xweb_home_loggedout.html:공인 IP
 mac/chernobyl/akashi/tests/fixtures/xweb/xweb_sign_chunk.js:비밀 같은 긴 글
+# 인텔판(r58): python-build-standalone 의 공개 내려받기 주소(%2B 가 든 긴 파일 이름)와 환경 변수 이름(HANISHIKI_BIN_TOOLS_DIR) — 비밀 아님
+mac/chernobyl/scripts/bundle_python.sh:비밀 같은 긴 글
+mac/chernobyl/sync_resources.sh:비밀 같은 긴 글
