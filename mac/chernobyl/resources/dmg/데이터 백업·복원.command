@@ -36,11 +36,32 @@ BASE="$HOME/Library/Application Support"
 
 # 한 줄 읽기 — 더블클릭(Terminal)과 파이프 실행 양쪽에서 동작하게.
 #   [ -r /dev/tty ] 가 참인데 실제로 열면 실패하는 경우가 있어 '열어 보고' 판단한다.
+#   ★ 터미널에서 읽기에 '성공' 했으면 빈 줄(Enter 만)도 답이다. 예전엔 빈 답이면 표준 입력을 한 번 더 읽어, Enter 만 누르면
+#     말없이 멈춰 있다가 다음에 친 줄이 그 질문의 답이 됐다(검토 r58).
 ask() {
     local __v=""
-    if { : </dev/tty; } 2>/dev/null; then read -r __v </dev/tty || __v=""; fi
-    [ -z "$__v" ] && { read -r __v || __v=""; }
+    if { : </dev/tty; } 2>/dev/null && read -r __v </dev/tty; then :; else read -r __v || __v=""; fi
     printf '%s' "$__v"
+}
+
+# 메뉴 번호 — 숫자만 · 세 자리까지 · 10진수로. bash 는 '010' 을 8진수(8)로, '08' 은 오류로 읽었다(검토 r58). 아니면 0(그만둠).
+menu_num() {
+    local s; s="$(printf '%s' "${1:-0}" | tr -d '[:space:]')"
+    case "$s" in ''|*[!0-9]*) echo 0; return ;; esac
+    [ "${#s}" -gt 3 ] && { echo 0; return; }
+    echo $((10#$s))
+}
+# 항목 수 — AppleDouble(._이름: exFAT · FAT · SMB 디스크가 확장 속성을 담는 '보이는' 파일)은 빼고 센다. 그렇지 않으면 그런
+#   디스크로의 백업은 늘 '항목 수 불일치' 로 검증에 실패했다(검토 r58).
+count_items() { find "$1" ! -name '._*' 2>/dev/null | wc -l | tr -d ' '; }
+app_running() { pgrep -x "$DATA_NAME" >/dev/null 2>&1; }
+# 검증을 통과한 백업에만 남기는 표시(이름은 ASCII — HFS+ · exFAT 의 NFD 이름과 상관없이 찾힌다)
+BACKUP_OK=".hanishiki_backup_ok"
+# 실패하거나 검증을 못 넘긴 백업 — 좋은 백업처럼 남겨 두면 복원이 그것을 쓰고 '복원 완료' 라 했다(검토 r58). 이름을 바꿔 둔다.
+mark_incomplete() {
+    if mv "$1" "${1}_불완전" 2>/dev/null; then
+        echo "    (이 백업은 '$(basename "$1")_불완전' 으로 이름을 바꿔 두었습니다 — 복원에 쓰지 마십시오)"
+    fi
 }
 
 # ── 어느 앱의 데이터인가 ──────────────────────────────────────────────────
@@ -85,15 +106,25 @@ do_backup() {
         echo ""; echo "  백업할 것이 없습니다 — $DIR 가 비어 있습니다."; echo ""
         return 1
     fi
+    # ★ 앱이 켜져 있으면 복사하는 사이에 파일이 바뀌거나 사라지고, '원본을 휴지통으로' 를 고르면 앱이 쓰던 폴더를 통째로
+    #   가져가 그 뒤의 기록이 휴지통에만 남았다(APFS 는 열린 파일이 있어도 옮겨진다 — 검토 r58). 먼저 끄게 한다.
+    if app_running; then
+        echo ""
+        echo "  ✘ 앱이 실행 중입니다. 앱을 ⌘Q 로 완전히 끈 뒤 다시 해 주십시오."
+        return 1
+    fi
+    # ★ 자료 폴더가 다른 디스크를 가리키는 링크여도 '알맹이' 를 복사한다 — cp -R 은 인자로 받은 링크를 따라가지 않아
+    #   링크 하나만 담고도 검증을 통과했다(검토 r58).
+    local SRCDIR; SRCDIR="$(cd "$DIR" 2>/dev/null && pwd -P)" || { echo "  ✘ $DIR 에 들어가지 못했습니다."; return 1; }
 
     echo ""
     echo "  들어 있는 것:"
-    du -sh "$DIR"/* 2>/dev/null | sort -rh | head -12 | while read -r sz path; do
+    du -sh "$SRCDIR"/* 2>/dev/null | sort -rh | head -12 | while read -r sz path; do
         printf "    %-8s %s\n" "$sz" "$(basename "$path")"
     done
-    local NEED_MB; NEED_MB="$(du -sm "$DIR" 2>/dev/null | cut -f1)"
+    local NEED_MB; NEED_MB="$(du -sm "$SRCDIR" 2>/dev/null | cut -f1)"
     echo ""
-    echo "  합계: $(du -sh "$DIR" 2>/dev/null | cut -f1)"
+    echo "  합계: $(du -sh "$SRCDIR" 2>/dev/null | cut -f1)"
     echo ""
 
     # 붙어 있는 디스크를 보여주고 고르게 한다.
@@ -119,8 +150,8 @@ do_backup() {
     echo "    0) 그만둔다"
     echo ""
     printf "  번호: "
-    local pick; pick="$(ask)"; pick="$(printf '%s' "${pick:-0}" | tr -d '[:space:]')"
-    case "$pick" in ''|0|*[!0-9]*) echo "  그만두었습니다."; return 1 ;; esac
+    local pick; pick="$(menu_num "$(ask)")"
+    [ "$pick" = "0" ] && { echo "  그만두었습니다."; return 1; }
     local VOL="${VOLS[$pick]:-}"
     [ -z "$VOL" ] && { echo "  잘못 고르셨습니다."; return 1; }
 
@@ -131,28 +162,33 @@ do_backup() {
         return 1
     fi
 
-    local DEST="$VOL/ハンイシキ_백업_$(date +%Y-%m-%d_%H%M)"
+    # ★ 이름이 겹치지 않게 — 예전엔 분 단위라, 같은 분에 다시 하면 앞의 백업 '데이터/' 안에 통째로 한 벌이 더 들어가
+    #   좋은 백업까지 망가뜨렸다(mkdir -p 가 있던 폴더를 그냥 썼다 — 검토 r58). 초까지 넣고, 그래도 있으면 번호를 붙인다.
+    local base="$VOL/ハンイシキ_백업_$(date +%Y-%m-%d_%H%M%S)" DEST n=2
+    DEST="$base"
+    while [ -e "$DEST" ]; do DEST="${base}_$n"; n=$((n+1)); done
     echo ""
     echo "  백업 위치: $DEST"
     echo "  복사 중… (용량이 크면 수 분 걸립니다)"
-    mkdir -p "$DEST" || { echo "  ✘ 폴더를 만들지 못했습니다."; return 1; }
-    if ! cp -Rp "$DIR" "$DEST/데이터"; then
+    mkdir "$DEST" && mkdir "$DEST/데이터" || { echo "  ✘ 폴더를 만들지 못했습니다."; return 1; }
+    if ! cp -Rp "$SRCDIR/." "$DEST/데이터/"; then
         echo "  ✘ 복사에 실패했습니다. 원본은 그대로 있습니다."
+        mark_incomplete "$DEST"
         return 1
     fi
 
     # ── 검증 — 이걸 통과해야만 지울 수 있게 한다 ──────────────────────────
     echo ""
     echo "  검증 중…"
-    local A B; A="$(find "$DIR" | wc -l | tr -d ' ')"; B="$(find "$DEST/데이터" | wc -l | tr -d ' ')"
+    local A B; A="$(count_items "$SRCDIR")"; B="$(count_items "$DEST/데이터")"
     printf "    항목 수  원본 %s / 백업 %s  " "$A" "$B"
-    [ "$A" = "$B" ] && echo "✔" || { echo "✘ 불일치"; echo "  ✘ 검증 실패 — 원본을 지우지 마십시오."; return 1; }
+    [ "$A" = "$B" ] && echo "✔" || { echo "✘ 불일치"; echo "  ✘ 검증 실패 — 원본을 지우지 마십시오."; mark_incomplete "$DEST"; return 1; }
 
     local ok=1
     for f in hanishiki_config.json miyo_config.json api_overrides.json archive_index.db; do
-        [ -f "$DIR/$f" ] || continue
+        [ -f "$SRCDIR/$f" ] || continue
         local h1 h2
-        h1="$(shasum -a256 "$DIR/$f" 2>/dev/null | cut -d' ' -f1)"
+        h1="$(shasum -a256 "$SRCDIR/$f" 2>/dev/null | cut -d' ' -f1)"
         h2="$(shasum -a256 "$DEST/데이터/$f" 2>/dev/null | cut -d' ' -f1)"
         if [ "$h1" = "$h2" ] && [ -n "$h1" ]; then
             printf "    %-22s ✔\n" "$f"
@@ -160,7 +196,7 @@ do_backup() {
             printf "    %-22s ✘ 불일치\n" "$f"; ok=0
         fi
     done
-    [ "$ok" = "1" ] || { echo "  ✘ 검증 실패 — 원본을 지우지 마십시오."; return 1; }
+    [ "$ok" = "1" ] || { echo "  ✘ 검증 실패 — 원본을 지우지 마십시오."; mark_incomplete "$DEST"; return 1; }
 
     # ── 되돌리는 법을 백업 옆에 적어 둔다 ─────────────────────────────────
     cat > "$DEST/읽어주십시오_복원안내.txt" <<TXT
@@ -184,6 +220,7 @@ do_backup() {
 설정만 되돌리고 AI 모델은 새로 받으실 거면 llm/ 만 빼고 복사하십시오.
 TXT
     cp -p "$SELF_DIR/$(basename "$0")" "$DEST/" 2>/dev/null || true
+    printf 'verified %s items=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$A" > "$DEST/$BACKUP_OK"
 
     echo ""
     echo "  ═════════════════════════════════════════════"
@@ -195,10 +232,14 @@ TXT
     case "$(printf '%s' "$yn" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
         y|yes)
             local dst="$HOME/.Trash/${DATA_NAME}_$(date +%Y%m%d_%H%M%S)"
-            if mv "$DIR" "$dst" 2>/dev/null; then
+            if [ -L "$DIR" ]; then
+                echo "  원본 자리는 다른 곳($SRCDIR)을 가리키는 링크라 그대로 두었습니다 — 필요하면 직접 정리하십시오."
+            elif app_running; then
+                echo "  ✘ 그 사이 앱이 켜졌습니다 — 원본을 그대로 두었습니다(앱을 끈 뒤 직접 정리하십시오)."
+            elif mv "$DIR" "$dst" 2>/dev/null; then
                 echo "  ✔ 원본을 휴지통으로 옮겼습니다(영구 삭제 아님)."
             else
-                echo "  ✘ 옮기지 못했습니다. 앱이 실행 중이면 종료한 뒤 다시 해 보십시오."
+                echo "  ✘ 옮기지 못했습니다 — 원본을 그대로 두었습니다."
             fi ;;
         *) echo "  원본을 그대로 두었습니다." ;;
     esac
@@ -214,16 +255,29 @@ do_restore() {
     local i=0; local -a CANDS=()
     # ★ 백업 안에 복사해 둔 이 파일로 열면(복원 안내가 그렇게 하라고 한다) 그 백업 자신도 후보다 — 예전엔 디스크 맨 위 ·
     #   바탕화면만 훑어 '백업을 찾지 못했습니다' 로 끝났다(검토 r58).
-    if [ -d "$SELF_DIR/데이터" ]; then
-        i=$((i+1)); CANDS[$i]="$SELF_DIR"
-        printf "    %d) %-44s %s\n" "$i" "$(basename "$SELF_DIR") (이 파일이 든 백업)" "$(du -sh "$SELF_DIR/데이터" 2>/dev/null | cut -f1)"
-    fi
+    # ★ 이름의 한글로 고르지 않는다 — HFS+ · exFAT 디스크는 이름을 풀어쓴(NFD) 꼴로 돌려줘 'ハンイシキ_백업_*' 글롭이 맞지
+    #   않았고, 검증까지 통과한 백업을 '찾지 못했습니다' 라 했다(검토 r58). '데이터/' 가 있는 폴더 가운데 검증 표시 · 복원 안내가
+    #   있거나 이름 끝이 백업 날짜 꼴(ASCII)인 것을 고른다. 검증 표시가 없는 것(중간에 끊긴 백업 등)은 표를 붙인다.
+    local -a CVER=()
+    local SELF_REAL; SELF_REAL="$(cd "$SELF_DIR" 2>/dev/null && pwd -P)"
+    add_cand() {   # $1 = 백업 폴더 · $2 = 덧붙일 말
+        local ver=0 tag=""
+        { [ -f "$1/$BACKUP_OK" ] || [ -f "$1/읽어주십시오_복원안내.txt" ]; } && ver=1
+        case "$1" in *_불완전) ver=0 ;; esac
+        [ "$ver" = "1" ] || tag="  ⚠ 검증 안 됨"
+        i=$((i+1)); CANDS[$i]="$1"; CVER[$i]="$ver"
+        printf "    %d) %-44s %s%s\n" "$i" "$(basename "$1")${2:-}" "$(du -sh "$1/데이터" 2>/dev/null | cut -f1)" "$tag"
+    }
+    [ -d "$SELF_DIR/데이터" ] && add_cand "$SELF_DIR" " (이 파일이 든 백업)"
     for v in /Volumes/* "$HOME/Desktop" "$SELF_DIR"; do
         [ -d "$v" ] || continue
-        for b in "$v"/ハンイシキ_백업_*; do
+        for b in "$v"/*; do
             [ -d "$b/데이터" ] || continue
-            i=$((i+1)); CANDS[$i]="$b"
-            printf "    %d) %-44s %s\n" "$i" "$(basename "$b")" "$(du -sh "$b/데이터" 2>/dev/null | cut -f1)"
+            [ "$(cd "$b" 2>/dev/null && pwd -P)" = "$SELF_REAL" ] && continue
+            if [ -f "$b/$BACKUP_OK" ] || [ -f "$b/읽어주십시오_복원안내.txt" ]; then :
+            else case "$(basename "$b")" in *_20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9]*) ;; *) continue ;; esac
+            fi
+            add_cand "$b"
         done
     done
     if [ "$i" = "0" ]; then
@@ -234,13 +288,23 @@ do_restore() {
     echo "    0) 그만둔다"
     echo ""
     printf "  번호: "
-    local pick; pick="$(ask)"; pick="$(printf '%s' "${pick:-0}" | tr -d '[:space:]')"
-    case "$pick" in ''|0|*[!0-9]*) echo "  그만두었습니다."; return 1 ;; esac
+    local pick; pick="$(menu_num "$(ask)")"
+    [ "$pick" = "0" ] && { echo "  그만두었습니다."; return 1; }
     local SRC="${CANDS[$pick]:-}"
     [ -z "$SRC" ] && { echo "  잘못 고르셨습니다."; return 1; }
+    echo "  고른 백업: $SRC"
+    if [ "${CVER[$pick]:-0}" != "1" ]; then
+        echo "  ⚠ 이 백업은 검증을 통과했다는 표시가 없습니다(백업이 중간에 끊겼거나 실패했을 수 있습니다)."
+        printf "     그래도 이것으로 복원할까요? (y): "
+        local yv; yv="$(ask)"
+        case "$(printf '%s' "$yv" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            y|yes) ;;
+            *) echo "  그만두었습니다."; return 1 ;;
+        esac
+    fi
 
     # ★ 앱이 켜져 있으면 복원한 설정을 앱이 끌 때 제 것으로 덮어쓴다 — 먼저 끄게 한다.
-    if pgrep -x "$DATA_NAME" >/dev/null 2>&1; then
+    if app_running; then
         echo ""
         echo "  ✘ 앱이 실행 중입니다. 앱을 ⌘Q 로 완전히 끈 뒤 다시 해 주십시오."
         return 1
@@ -286,6 +350,11 @@ do_restore() {
     #   생겨 앱이 아무것도 못 찾는데도 '복원 완료' 라 했다(검토 r58).
     mkdir -p "$DIR"
     if cp -Rp "$SRC/데이터/." "$DIR/"; then
+        # ★ exFAT · FAT 디스크의 백업이면 확장 속성 대신 '._이름' 파일이 딸려 온다 — 짝(이름)이 있는 것만 걷는다.
+        find "$DIR" -name '._*' -type f 2>/dev/null | while IFS= read -r f; do
+            n="$(basename "$f")"
+            [ -e "$(dirname "$f")/${n#._}" ] && rm -f "$f"
+        done
         # software_render — 이 맥에 있던 것은 늘 남긴다. 백업에 딸려 온 것도 지우지 않는다: 같은 인텔 맥으로 되돌리는 경우
         #   (백업한 뒤 원본을 휴지통으로 옮겼거나 macOS 를 다시 깐 경우)라면 그 표시가 없으면 본 창이 다시 검다(검토 r58).
         #   애플 실리콘판은 이 파일을 보지 않는다. 남긴 것은 알려 준다.
@@ -293,7 +362,7 @@ do_restore() {
         if [ "$keep_sr" = "1" ]; then touch "$DIR/software_render"
         elif [ -f "$DIR/software_render" ]; then sr_from_backup=1; fi
         echo "  ✔ 복원 완료 — $DIR"
-        echo "    항목 $(find "$DIR" | wc -l | tr -d ' ')개"
+        echo "    항목 $(count_items "$DIR")개"
         [ "$keep_sr" = "1" ] && echo "    (software_render 표시 파일은 이 맥의 것을 그대로 두었습니다)"
         if [ "$sr_from_backup" = "1" ]; then
             echo "    (백업에 든 software_render 표시 파일도 옮겼습니다 — 본 창을 GPU 없이 그립니다."

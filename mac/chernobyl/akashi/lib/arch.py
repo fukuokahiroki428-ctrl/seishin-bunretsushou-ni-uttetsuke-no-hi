@@ -336,11 +336,22 @@ def host_is_arm64() -> bool:
     return platform.machine() == "arm64"
 
 
+ROSETTA_RUNTIME = ("/Library/Apple/usr/libexec/oah/libRosettaRuntime", "/usr/libexec/rosetta/runtime")
+
+
 def rosetta_ok() -> bool:
-    """x86_64 프로그램이 이 맥에서 돌 수 있는가 — 인텔 맥이면 늘 참, 애플 실리콘이면 로제타가 깔려 있어야."""
+    """x86_64 프로그램이 이 맥에서 돌 수 있는가 — 인텔 맥이면 늘 참, 애플 실리콘이면 로제타가 깔려 있어야.
+    ★ 한 번 20초로 재던 때는 덮개를 닫은 DarkWake · 바쁜 맥에서 시간이 넘어 '로제타가 없습니다' 라 하고 인텔판 시험 17가지를
+      건너뛰었다(2026-12-04 실측 — 로제타는 멀쩡했다). 깔려 있는지는 파일로 보고, 돌려 보기는 세 번까지 · 한 번에 60초.
+      깔려 있는데 끝내 답이 없으면(잠든 맥) 참으로 본다 — 띄우는 쪽의 시간 제한이 진짜 고장을 잡는다. 돌려 봐서 '실패' 면 거짓."""
     if not host_is_arm64():
         return True
-    try:
-        return subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    installed = any(os.path.exists(p) for p in ROSETTA_RUNTIME)
+    for _ in range(3 if installed else 1):
+        try:
+            return subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return False
+    return installed

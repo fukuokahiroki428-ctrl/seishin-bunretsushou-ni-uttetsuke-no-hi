@@ -147,7 +147,9 @@ def restore_behaviour() -> None:
             shutil.rmtree(home, ignore_errors=True)
             (home / ".Trash").mkdir(parents=True)
             sup.mkdir(parents=True)
-            d = home / "Desktop" / "ハンイシキ_백업_1" / "데이터"
+            d = home / "Desktop" / BK / "데이터"
+            (home / "Desktop" / BK).mkdir(parents=True, exist_ok=True)
+            (home / "Desktop" / BK / ".hanishiki_backup_ok").write_text("verified\n")   # 검증을 통과한 백업의 표시
             (d / "llm").mkdir(parents=True)
             (d / "hanishiki_config.json").write_text("{}")
             (t / "vols").mkdir(exist_ok=True)
@@ -156,6 +158,7 @@ def restore_behaviour() -> None:
         #   시험이 엉뚱하게 실패했다(검토 r58). 가짜 pgrep 을 PATH 맨 앞에 둔다(1 = 안 떠 있음 · 0 = 떠 있음).
         stub = t / "stub"
         stub.mkdir()
+        BK = "ハンイシキ_백업_2001-01-01_000000"
 
         def pgrep(running: bool) -> None:
             (stub / "pgrep").write_text("#!/bin/sh\nexit %d\n" % (0 if running else 1))
@@ -187,14 +190,14 @@ def restore_behaviour() -> None:
               and any(p.name.startswith("Hanishiki_교체전_") for p in (home / ".Trash").iterdir()),
               "복원: 지금 것은 휴지통으로 · software_render 는 이 맥의 것을 남긴다")
         setup()
-        (home / "Desktop" / "ハンイシキ_백업_1" / "데이터" / "software_render").write_text("")
+        (home / "Desktop" / BK / "데이터" / "software_render").write_text("")
         out = run()
         # ★ 같은 인텔 맥으로 되돌리는 경우(백업 뒤 원본을 휴지통으로 · macOS 재설치) 지우면 본 창이 다시 검다 — 남기고 알린다(검토 r58 2차)
         check((sup / "Hanishiki" / "software_render").exists() and "백업에 든 software_render" in out,
               "복원: 백업에 든 software_render 는 지우지 않고 남겼다고 알린다")
         # 자료가 없던 맥에서 복사가 실패하면 반쯤 복사된 것을 앱이 읽지 않게 휴지통으로
         setup()
-        bad = home / "Desktop" / "ハンイシキ_백업_1" / "데이터" / "archive_index.db"
+        bad = home / "Desktop" / BK / "데이터" / "archive_index.db"
         bad.write_text("x")
         bad.chmod(0)
         out = run()
@@ -204,10 +207,10 @@ def restore_behaviour() -> None:
               "복원: 자료가 없던 맥에서 실패하면 반쯤 복사된 것을 휴지통으로 비킨다")
         # 백업 안에 복사된 이 파일로 열면 그 백업 자신을 고를 수 있다
         setup()
-        inner = home / "Desktop" / "ハンイシキ_백업_1" / "r.sh"
+        inner = home / "Desktop" / BK / "r.sh"
         inner.write_text(body, encoding="utf-8")
         (home / "Desktop").rename(home / "Elsewhere")
-        out = run(script=home / "Elsewhere" / "ハンイシキ_백업_1" / "r.sh")
+        out = run(script=home / "Elsewhere" / BK / "r.sh")
         check("이 파일이 든 백업" in out and (sup / "Hanishiki" / "hanishiki_config.json").exists(),
               "복원: 백업 안의 이 파일로 열면 그 백업을 찾는다(바탕화면 · 디스크 맨 위가 아니어도)")
         (home / "Elsewhere").rename(home / "Desktop")
@@ -233,6 +236,73 @@ def restore_behaviour() -> None:
         check('mkdir -p "$HOME/Library/Application Support/Hanishiki" && cp -Rp "' in g
               and '/데이터/." "$HOME/Library/Application Support/Hanishiki/"' in g,
               "백업: 복원 안내의 명령이 폴더 안의 것을 받는 맥의 홈으로 옮긴다 (%d)" % len(guides))
+        ok_marks = list((home / "Desktop").glob("ハンイシキ_백업_2*/.hanishiki_backup_ok"))
+        check(any("2001-01-01" not in str(m) for m in ok_marks), "백업: 검증을 통과하면 표시(.hanishiki_backup_ok)를 남긴다")
+        # ── 검토 r58 3차 ──
+        import unicodedata
+        # 같은 초에 두 번 — 앞의 백업 안에 한 벌이 더 들어가지 않고 따로 생긴다
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "hanishiki_config.json").write_text("{}")
+        run("1\n1\nn\n")
+        run("1\n1\nn\n")
+        made = sorted(d for d in (home / "Desktop").iterdir() if d.name != BK and (d / "데이터").is_dir())
+        check(len(made) == 2 and all((d / ".hanishiki_backup_ok").exists() and not (d / "데이터" / "Hanishiki").exists() for d in made),
+              "백업: 잇따라 두 번 해도 따로 생기고 앞의 백업 안에 겹쳐 들어가지 않는다 (%d)" % len(made))
+        # 앱이 켜져 있으면 백업하지 않는다
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "hanishiki_config.json").write_text("{}")
+        pgrep(True)
+        out = run("1\n1\nn\n")
+        pgrep(False)
+        check("앱이 실행 중입니다" in out and not [d for d in (home / "Desktop").iterdir() if d.name != BK],
+              "백업: 앱이 켜져 있으면 하지 않는다")
+        # 복사가 실패하면 그 백업을 '_불완전' 으로 바꾸고 표시를 남기지 않는다 · 복원 목록에서는 '검증 안 됨'
+        setup()
+        (sup / "Hanishiki").mkdir()
+        (sup / "Hanishiki" / "hanishiki_config.json").write_text("{}")
+        locked = sup / "Hanishiki" / "Cookies"
+        locked.write_text("x")
+        locked.chmod(0)
+        run("1\n1\nn\n")
+        locked.chmod(0o644)
+        bad_bk = [d for d in (home / "Desktop").iterdir() if d.name.endswith("_불완전")]
+        check(len(bad_bk) == 1 and not (bad_bk[0] / ".hanishiki_backup_ok").exists(),
+              "백업: 복사가 실패한 백업은 '_불완전' 으로 이름을 바꾸고 검증 표시를 남기지 않는다")
+        shutil.rmtree(sup / "Hanishiki")
+        out = run("2\n2\nn\n")       # 1) 은 BK(검증됨) · 2) 가 _불완전 — 고르면 한 번 더 묻고, n 이면 그만둔다
+        check("검증 안 됨" in out and "검증을 통과했다는 표시가 없습니다" in out and not (sup / "Hanishiki").exists(),
+              "복원: 검증 표시가 없는 백업은 표를 붙이고, 고르면 한 번 더 묻는다")
+        # HFS+ · exFAT 처럼 이름이 풀어쓴(NFD) 꼴이어도 찾는다 — APFS 는 받은 바이트를 그대로 두므로 NFD 이름으로 흉내 낸다
+        setup()
+        (home / "Desktop" / BK).rename(home / "Desktop" / unicodedata.normalize("NFD", BK))
+        out = run("2\n1\n")
+        check((sup / "Hanishiki" / "hanishiki_config.json").exists(), "복원: 이름이 NFD 인 백업 폴더(HFS+ · exFAT)도 찾는다")
+        # exFAT 백업의 AppleDouble(._이름) — 짝이 있는 것은 걷는다
+        setup()
+        d = home / "Desktop" / BK / "데이터"
+        (d / "._hanishiki_config.json").write_text("AD")
+        (d / "._lonely").write_text("x")
+        run("2\n1\n")
+        check(not (sup / "Hanishiki" / "._hanishiki_config.json").exists() and (sup / "Hanishiki" / "._lonely").exists(),
+              "복원: exFAT 백업의 '._이름'(짝이 있는 것)은 걷는다 · 짝 없는 것은 그대로")
+        # 메뉴 번호의 앞 0 — '01' 은 1 번(8진수 · 오류가 아니다)
+        setup()
+        out = run("2\n01\n")
+        check((sup / "Hanishiki" / "hanishiki_config.json").exists() and "value too great" not in out,
+              "복원: 메뉴 번호 '01' 을 1 번으로 읽는다")
+        # 자료 폴더가 다른 곳을 가리키는 링크여도 알맹이를 백업한다
+        setup()
+        real = home / "OtherDisk" / "HanishikiData"
+        real.mkdir(parents=True)
+        (real / "hanishiki_config.json").write_text("{}")
+        (sup / "Hanishiki").symlink_to(real)
+        run("1\n1\ny\n")
+        made = [d for d in (home / "Desktop").iterdir() if d.name != BK and (d / "데이터").exists()]
+        check(len(made) == 1 and not (made[0] / "데이터").is_symlink() and (made[0] / "데이터" / "hanishiki_config.json").is_file()
+              and real.exists() and (sup / "Hanishiki").is_symlink(),
+              "백업: 자료 폴더가 링크여도 알맹이를 복사하고, 원본(링크 · 알맹이)은 그대로 둔다")
 
 
 def relocate_behaviour() -> None:
