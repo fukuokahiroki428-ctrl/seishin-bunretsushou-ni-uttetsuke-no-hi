@@ -47,7 +47,8 @@ ask() {
 # 메뉴 번호 — 숫자만 · 세 자리까지 · 10진수로. bash 는 '010' 을 8진수(8)로, '08' 은 오류로 읽었다(검토 r58). 아니면 0(그만둠).
 menu_num() {
     local s; s="$(printf '%s' "${1:-0}" | tr -d '[:space:]')"
-    case "$s" in ''|*[!0-9]*) echo 0; return ;; esac
+    # ★ 범위([0-9])가 아니라 낱낱이 — ja_JP 로케일의 bash 3.2 는 범위를 정렬 순서로 견줘 전각 '１' 을 숫자로 통과시켰다(검토 r58 4차)
+    case "$s" in ''|*[!0123456789]*) echo 0; return ;; esac
     [ "${#s}" -gt 3 ] && { echo 0; return; }
     echo $((10#$s))
 }
@@ -259,7 +260,6 @@ do_restore() {
     #   않았고, 검증까지 통과한 백업을 '찾지 못했습니다' 라 했다(검토 r58). '데이터/' 가 있는 폴더 가운데 검증 표시 · 복원 안내가
     #   있거나 이름 끝이 백업 날짜 꼴(ASCII)인 것을 고른다. 검증 표시가 없는 것(중간에 끊긴 백업 등)은 표를 붙인다.
     local -a CVER=()
-    local SELF_REAL; SELF_REAL="$(cd "$SELF_DIR" 2>/dev/null && pwd -P)"
     add_cand() {   # $1 = 백업 폴더 · $2 = 덧붙일 말
         local ver=0 tag=""
         { [ -f "$1/$BACKUP_OK" ] || [ -f "$1/읽어주십시오_복원안내.txt" ]; } && ver=1
@@ -273,7 +273,8 @@ do_restore() {
         [ -d "$v" ] || continue
         for b in "$v"/*; do
             [ -d "$b/데이터" ] || continue
-            [ "$(cd "$b" 2>/dev/null && pwd -P)" = "$SELF_REAL" ] && continue
+            # ★ 글자가 아니라 같은 파일인지로(-ef) — NFC · NFD 로 철자가 다르면 같은 백업이 두 번 나왔다(검토 r58 4차)
+            [ "$b" -ef "$SELF_DIR" ] && continue
             if [ -f "$b/$BACKUP_OK" ] || [ -f "$b/읽어주십시오_복원안내.txt" ]; then :
             else case "$(basename "$b")" in *_20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9]*) ;; *) continue ;; esac
             fi
@@ -353,7 +354,8 @@ do_restore() {
         # ★ exFAT · FAT 디스크의 백업이면 확장 속성 대신 '._이름' 파일이 딸려 온다 — 짝(이름)이 있는 것만 걷는다.
         find "$DIR" -name '._*' -type f 2>/dev/null | while IFS= read -r f; do
             n="$(basename "$f")"
-            [ -e "$(dirname "$f")/${n#._}" ] && rm -f "$f"
+            # 짝이 끊긴 링크(Chrome 의 SingletonLock 등)여도 짝이다
+            { [ -e "$(dirname "$f")/${n#._}" ] || [ -L "$(dirname "$f")/${n#._}" ]; } && rm -f "$f"
         done
         # software_render — 이 맥에 있던 것은 늘 남긴다. 백업에 딸려 온 것도 지우지 않는다: 같은 인텔 맥으로 되돌리는 경우
         #   (백업한 뒤 원본을 휴지통으로 옮겼거나 macOS 를 다시 깐 경우)라면 그 표시가 없으면 본 창이 다시 검다(검토 r58).
