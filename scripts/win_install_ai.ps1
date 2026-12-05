@@ -15,8 +15,8 @@ $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $AppName       = 'Predormition'
-$EngineMirror  = 'https://github.com/fukuokahiroki428-ctrl/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-engines-v1'
-$ModelMirror   = 'https://github.com/fukuokahiroki428-ctrl/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-assets-v1'
+$EngineMirror  = 'https://github.com/t0n0d0/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-engines-v1'
+$ModelMirror   = 'https://github.com/t0n0d0/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-assets-v1'
 $HF            = 'https://huggingface.co/Qwen'
 
 function Exit-Script([int]$code = 0) {

@@ -5,7 +5,7 @@
 검증됐고 실제 Windows PC에서 한 번도 실행되지 않았다.** 그 검증이 이 문서의 목적이다.
 
 - 작성 시점 기준 최신: **v3.9.3** (커밋 `a6cf358`)
-- 저장소: https://github.com/fukuokahiroki428-ctrl/seishin-bunretsushou-ni-uttetsuke-no-hi
+- 저장소: https://github.com/t0n0d0/seishin-bunretsushou-ni-uttetsuke-no-hi
 
 ---
 

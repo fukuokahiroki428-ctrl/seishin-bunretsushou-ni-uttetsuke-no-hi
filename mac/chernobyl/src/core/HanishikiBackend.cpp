@@ -4809,7 +4809,7 @@ static QString hotfixBase()
 {
     const QString env = qEnvironmentVariable("HANISHIKI_HOTFIX_BASE");   // 시험용(개발 중에만)
     if (!env.isEmpty()) return env.endsWith('/') ? env : env + '/';
-    return QStringLiteral("https://raw.githubusercontent.com/fukuokahiroki428-ctrl/"
+    return QStringLiteral("https://raw.githubusercontent.com/t0n0d0/"
                           "seishin-bunretsushou-ni-uttetsuke-no-hi/hotfix-mac/hotfix/");
 }
 static const QStringList kHotfixFiles = {QStringLiteral("api_overrides.json"),

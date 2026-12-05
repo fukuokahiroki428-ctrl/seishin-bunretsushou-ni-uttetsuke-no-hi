@@ -85,10 +85,10 @@ CHOICE="${CHOICE:-2}"
 # ★ 1순위 = 이 프로젝트의 보관 릴리즈(ai-assets-v1).
 #   허깅페이스나 원 배포처가 사라져도 설치할 수 있도록 모델 원본을 직접 보관해 둔다.
 #   2GB 넘는 모델은 .partaa/.partab… 로 나눠 올려두고, 받은 뒤 합쳐서 쓴다.
-MIRROR="https://github.com/fukuokahiroki428-ctrl/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-assets-v1"
+MIRROR="https://github.com/t0n0d0/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-assets-v1"
 # 엔진(llama-server)은 별도 보관 릴리즈. ai-assets-v1 이 immutable 이라 나중에
 # 추가할 수 없어 분리했다. macOS arm64/x64 + Windows x64/arm64 4종이 들어 있다.
-ENGINE_MIRROR="https://github.com/fukuokahiroki428-ctrl/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-engines-v1"
+ENGINE_MIRROR="https://github.com/t0n0d0/seishin-bunretsushou-ni-uttetsuke-no-hi/releases/download/ai-engines-v1"
 
 # ── 무결성 대조 ────────────────────────────────────────────────────────────
 #   보관 릴리즈에 ENGINES_SHA256.txt / MODELS_SHA256.txt 가 같이 올라와 있는데
